@@ -22,7 +22,7 @@ import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-VERSION = 10
+VERSION = 11
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 INBOX = os.path.abspath(ARGS[0] if ARGS else "./CarrotInbox")
 PORT = int(ARGS[1]) if len(ARGS) > 1 else 38517
@@ -660,10 +660,19 @@ def remote_why():
     for port in cdp_port_candidates():
         try:
             _cdp_targets(port, timeout=2)
-            return "ok"
+            err = None
+            break
         except Exception as e:
             err = "통로 %s 응답 없음: %s" % (port, str(e)[:80])
-    return err or "통로 번호 없음"
+    if err:
+        return err
+    try:
+        cdp_main_target()
+        return "ok"
+    except CarrotNotReady:
+        return "당근 화면이 뜨는 중"
+    except Exception as e:
+        return "확인 실패: %s" % str(e)[:80]
 
 
 class _WS:
@@ -733,8 +742,29 @@ class _WS:
             pass
 
 
-def cdp_eval(expression, timeout=60):
-    """당근 화면(렌더러)에서 자바스크립트 실행 → 값"""
+class CarrotNotReady(RuntimeError):
+    """당근 화면이 아직 뜨는 중 (실패로 치지 않고 기다림)"""
+
+
+_main_target = [None]   # 지난번에 찾은 당근 메인 화면 (id)
+
+
+def _ws_eval(target, expression, timeout):
+    ws = _WS(target["webSocketDebuggerUrl"], timeout=timeout)
+    try:
+        ws.send(json.dumps({"id": 1, "method": "Runtime.evaluate", "params": {
+            "expression": expression, "awaitPromise": True, "returnByValue": True, "userGesture": True}}))
+        while True:
+            msg = json.loads(ws.recv())
+            if msg.get("id") == 1:
+                break
+    finally:
+        ws.close()
+    return msg.get("result", {})
+
+
+def cdp_main_target():
+    """window.mangaApi 가 있는 당근 메인 화면 찾기. 없으면 CarrotNotReady"""
     ports = cdp_port_candidates()
     if not ports:
         raise RuntimeError("당근이 폰 조종 모드로 켜져 있지 않아요. DroidDeck에서 당근을 끄고 앱의 '당근 열기'로 다시 켜 주세요.")
@@ -746,26 +776,29 @@ def cdp_eval(expression, timeout=60):
         except Exception as e:
             last = e
     if targets is None:
-        raise RuntimeError("당근 조종 통로가 대답하지 않아요: %s" % last)
+        raise CarrotNotReady("당근 조종 통로가 아직 대답하지 않아요: %s" % last)
     pages = [t for t in targets if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
-    main = [t for t in pages if "index.html" in t.get("url", "") and "panel" not in t.get("url", "")] or pages
-    if not main:
-        raise RuntimeError("당근 창을 찾지 못했어요.")
-    ws = _WS(main[0]["webSocketDebuggerUrl"], timeout=timeout)
-    try:
-        ws.send(json.dumps({"id": 1, "method": "Runtime.evaluate", "params": {
-            "expression": expression, "awaitPromise": True, "returnByValue": True, "userGesture": True}}))
-        while True:
-            msg = json.loads(ws.recv())
-            if msg.get("id") == 1:
-                break
-    finally:
-        ws.close()
-    res = msg.get("result", {})
+    # 지난번 화면 → index.html 화면 → 나머지 순서로 확인
+    pages.sort(key=lambda t: (t.get("id") != _main_target[0], "index.html" not in t.get("url", "")))
+    for t in pages:
+        try:
+            r = _ws_eval(t, "typeof window.mangaApi === 'object' && !!window.mangaApi && typeof window.mangaApi.startPageWorkflow === 'function'", 5)
+            if r.get("result", {}).get("value") is True:
+                _main_target[0] = t.get("id")
+                return t
+        except Exception:
+            continue
+    raise CarrotNotReady("당근 화면이 아직 뜨는 중이에요")
+
+
+def cdp_eval(expression, timeout=60):
+    """당근 화면(렌더러)에서 자바스크립트 실행 → 값"""
+    res = _ws_eval(cdp_main_target(), expression, timeout)
     if "exceptionDetails" in res:
         d = res["exceptionDetails"]
         ex = d.get("exception", {})
-        raise RuntimeError(ex.get("description") or d.get("text") or "자바스크립트 오류")
+        msg = ex.get("description") or d.get("text") or "자바스크립트 오류"
+        raise RuntimeError(msg.split("\n")[0][:300])
     return res.get("result", {}).get("value")
 
 
@@ -850,7 +883,7 @@ def remote_start(folder_win, title):
     args = json.dumps([job_id, folder_win, title, REMOTE_WORK], ensure_ascii=False)[1:-1]
     cdp_eval(REMOTE_JS % args, timeout=30)
     with remote_lock:
-        remote_jobs[job_id] = {"id": job_id, "title": title, "state": "queued", "done": 0, "total": 0, "error": None, "at": time.time()}
+        remote_jobs[job_id] = {"id": job_id, "title": title, "folder": folder_win, "state": "queued", "done": 0, "total": 0, "error": None, "at": time.time()}
     log("폰에서 번역 시작: %s" % title)
     return job_id
 
@@ -970,13 +1003,14 @@ def remote_mailbox():
         try:
             remote_start(str(j.get("folder", "")), title)
             jobs_done_ids.add(jid)
+        except CarrotNotReady:
+            return   # 당근 화면이 뜨는 중 → 실패로 치지 않고 다음에 다시
         except Exception as e:
-            # 당근 화면이 아직 준비 중일 수 있음 → 조금 뒤 다시 (약 1분까지)
             jobs_tries[jid] = jobs_tries.get(jid, 0) + 1
-            if jobs_tries[jid] >= 15:
+            if jobs_tries[jid] >= 5:
                 jobs_done_ids.add(jid)
                 with remote_lock:
-                    remote_jobs[jid] = {"id": jid, "title": title, "state": "failed", "done": 0, "total": 0,
+                    remote_jobs[jid] = {"id": jid, "title": title, "folder": str(j.get("folder", "")), "state": "failed", "done": 0, "total": 0,
                                         "error": str(e)[:300], "at": time.time()}
                 log("우편함 번역 요청 실패: %s" % e)
             return
@@ -1013,7 +1047,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"ok": True, "app": "carrot-droiddeck-inbox", "version": VERSION, "inbox": INBOX_WIN,
                                         "carrot": carrot_state(), "installed": installed(), "progress": progress_text(), "deck": deck_ready(),
                                         "canLaunch": bool(SCRIPT) and os.path.isfile(SCRIPT), "session": SESSION,
-                                        "login": login_info(), "remote": remote_why_cached() == "ok", "remote_why": remote_why_cached(),
+                                        "login": login_info(), "remote": remote_why_cached() == "ok", "remote_loading": remote_why_cached() == "당근 화면이 뜨는 중", "remote_why": remote_why_cached(),
                                         "jobs": remote_status()})
         if url.path == "/settings":
             return self.send_json(200, settings_json())
@@ -1119,8 +1153,15 @@ class Handler(BaseHTTPRequestHandler):
                 title = clean_name(str(body.get("title", "")), "폰 원고")
                 if not folder:
                     return self.send_json(400, {"ok": False, "error": "보낼 폴더가 없어요"})
+                req_id = str(body.get("id", ""))
+                if req_id and req_id in jobs_done_ids:   # 도우미가 우편함에서 이미 시작한 것
+                    return self.send_json(200, {"ok": True, "job": None, "already": True})
                 job = remote_start(folder, title)
+                if req_id:
+                    jobs_done_ids.add(req_id)
                 return self.send_json(200, {"ok": True, "job": job})
+            except CarrotNotReady as e:
+                return self.send_json(503, {"ok": False, "loading": True, "error": str(e)[:200]})
             except Exception as e:
                 return self.send_json(503, {"ok": False, "error": str(e)[:400]})
         if url.path == "/restart":

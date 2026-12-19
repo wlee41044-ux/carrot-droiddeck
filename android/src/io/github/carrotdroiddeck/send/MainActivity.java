@@ -1370,6 +1370,7 @@ public class MainActivity extends Activity {
     LinearLayout jobsBox;
     boolean remoteReady = false;
     String remoteWhy = "";
+    boolean remoteLoading = false;
     JSONArray remoteJobs = new JSONArray();
     JSONArray queuedJobs = new JSONArray();   // 아직 당근에 못 넘긴 것 (화면 표시용)
 
@@ -1412,7 +1413,7 @@ public class MainActivity extends Activity {
                         jobs.put(job);
                         box.put("jobs", jobs);
                         queued = writeUri(u, box.toString());
-                        if (queued) queuedJobs.put(new JSONObject().put("title", title).put("state", "queued").put("at", System.currentTimeMillis()));
+                        if (queued) queuedJobs.put(new JSONObject().put("id", job.optString("id")).put("title", title).put("state", "queued").put("at", System.currentTimeMillis()));
                     }
                 } catch (Exception ignored) {
                 }
@@ -1444,13 +1445,112 @@ public class MainActivity extends Activity {
         }
     }
 
+    // 기다리는 원고: 폰의 우편함 파일(carrot-app-jobs.json)이 기준. 당근과 연결되면 앱이 직접 넘김
+    // (DroidDeck이 다른 앱이 만든 파일을 못 읽는 폰도 있어서 도우미가 가져가길 기다리지 않음)
+    volatile boolean jobSyncBusy = false;
+    long jobSyncAt = 0;
+
+    String readJobsBox() {
+        if (allFiles()) {
+            java.io.File f = new java.io.File(android.os.Environment.getExternalStorageDirectory(), "Download/CarrotMangaTranslator/" + BOX_JOBS);
+            if (!f.isFile()) return null;
+            try (InputStream in = new java.io.FileInputStream(f)) { return new String(readAllBytes(in), "UTF-8"); } catch (Exception e) { return null; }
+        }
+        Uri u = mailbox(BOX_JOBS, null);
+        return u == null ? null : readUri(u);
+    }
+
+    boolean writeJobsBox(String text) {
+        if (allFiles()) {
+            java.io.File f = new java.io.File(android.os.Environment.getExternalStorageDirectory(), "Download/CarrotMangaTranslator/" + BOX_JOBS);
+            if (f.isFile()) {
+                try (OutputStream os = new java.io.FileOutputStream(f, false)) { os.write(text.getBytes("UTF-8")); return true; } catch (Exception ignored) { }
+            }
+        }
+        Uri u = mailbox(BOX_JOBS, text);
+        return u != null && writeUri(u, text);
+    }
+
+    JSONArray boxJobs(String t) {
+        try { JSONArray a = new JSONObject(t == null || t.trim().isEmpty() ? "{}" : t).optJSONArray("jobs"); return a == null ? new JSONArray() : a; } catch (Exception e) { return new JSONArray(); }
+    }
+
+    boolean postTranslate(JSONObject job) {
+        try {
+            HttpURLConnection c = (HttpURLConnection) new URL(SERVER + "/translate").openConnection();
+            c.setConnectTimeout(3000);
+            c.setReadTimeout(40000);
+            c.setDoOutput(true);
+            c.setRequestMethod("POST");
+            c.setRequestProperty("Content-Type", "application/json");
+            byte[] body = new JSONObject().put("folder", job.optString("folder")).put("title", job.optString("title")).put("id", job.optString("id")).toString().getBytes("UTF-8");
+            c.setFixedLengthStreamingMode(body.length);
+            try (OutputStream os = c.getOutputStream()) { os.write(body); }
+            return readJson(c).optBoolean("ok");
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    void syncQueuedJobs() {
+        long now = System.currentTimeMillis();
+        if (jobSyncBusy || now - jobSyncAt < 4000) return;
+        jobSyncBusy = true;
+        jobSyncAt = now;
+        final boolean canSend = connected && remoteReady;
+        net.execute(() -> {
+            try {
+                String t = readJobsBox();
+                if (t == null) return;
+                JSONArray jobs = boxJobs(t);
+                JSONArray left = new JSONArray();
+                if (canSend && jobs.length() > 0) {
+                    // 먼저 우편함에서 빼고(도우미가 같은 걸 또 시작하지 않게) 넘김 → 실패한 것만 다시 넣음
+                    writeJobsBox(new JSONObject().put("jobs", new JSONArray()).toString());
+                    for (int i = 0; i < jobs.length(); i++) {
+                        JSONObject jb = jobs.optJSONObject(i);
+                        if (jb == null) continue;
+                        if (!postTranslate(jb)) left.put(jb);
+                    }
+                    if (left.length() > 0) writeJobsBox(new JSONObject().put("jobs", left).toString());
+                } else left = jobs;
+                JSONArray q = new JSONArray();
+                for (int i = 0; i < left.length(); i++) {
+                    JSONObject jb = left.optJSONObject(i);
+                    if (jb != null) q.put(new JSONObject().put("id", jb.optString("id")).put("title", jb.optString("title")).put("state", "queued").put("at", System.currentTimeMillis()));
+                }
+                main.post(() -> { queuedJobs = q; updateJobsBox(); });
+            } catch (Exception ignored) {
+            } finally {
+                jobSyncBusy = false;
+            }
+        });
+    }
+
+    void removeQueuedJob(String id) {
+        net.execute(() -> {
+            try {
+                JSONArray jobs = boxJobs(readJobsBox()), keep = new JSONArray();
+                for (int i = 0; i < jobs.length(); i++) { JSONObject jb = jobs.optJSONObject(i); if (jb != null && !id.equals(jb.optString("id"))) keep.put(jb); }
+                writeJobsBox(new JSONObject().put("jobs", keep).toString());
+            } catch (Exception ignored) { }
+            jobSyncAt = 0;
+            main.post(() -> {
+                JSONArray q = new JSONArray();
+                for (int i = 0; i < queuedJobs.length(); i++) { JSONObject o = queuedJobs.optJSONObject(i); if (o != null && !id.equals(o.optString("id"))) q.put(o); }
+                queuedJobs = q;
+                updateJobsBox();
+            });
+        });
+    }
+
     void updateJobsBox() {
         if (jobsBox == null) return;
         jobsBox.removeAllViews();
         List<JSONObject> list = new ArrayList<>();
         for (int i = 0; i < remoteJobs.length(); i++) { JSONObject o = remoteJobs.optJSONObject(i); if (o != null) list.add(o); }
         // 도우미가 넘겨받은 뒤에는 대기 표시 지우기
-        if (remoteJobs.length() > 0 || !connected) {
+        if (false) {
             JSONArray keep = new JSONArray();
             for (int i = 0; i < queuedJobs.length(); i++) {
                 JSONObject q = queuedJobs.optJSONObject(i);
@@ -1465,7 +1565,11 @@ public class MainActivity extends Activity {
         if (list.isEmpty()) { jobsBox.setVisibility(View.GONE); return; }
         jobsBox.setVisibility(View.VISIBLE);
         jobsBox.addView(text("폰에서 보낸 번역", 14, OK, true));
-        if (connected && "running".equals(carrot) && !remoteReady && queuedJobs.length() > 0) {
+        if (connected && remoteLoading && queuedJobs.length() > 0) {
+            TextView w = text("당근 화면이 뜨는 중이에요. 다 뜨면 기다리던 원고를 바로 시작해요. (폰에서는 몇 분 걸릴 수 있어요)", 13, DIM, false);
+            w.setPadding(0, dp(6), 0, 0);
+            jobsBox.addView(w);
+        } else if (connected && "running".equals(carrot) && !remoteReady && queuedJobs.length() > 0) {
             TextView w = text("지금 켜진 당근은 폰 번역 연결이 없어요. DroidDeck에서 당근을 완전히 끄고(세션 종료) 이 앱의 '당근 열기'로 다시 켜 주세요. 기다리던 원고는 그때 자동으로 시작돼요.", 13, ACCENT_BD, false);
             w.setPadding(0, dp(6), 0, 0);
             jobsBox.addView(w);
@@ -1483,7 +1587,33 @@ public class MainActivity extends Activity {
             if ("done".equals(j.optString("state")) || "partial".equals(j.optString("state"))) anyDone = true;
             TextView t = text(j.optString("title") + "\n" + jobStateText(j), 14, TEXT, false);
             t.setPadding(0, dp(8), 0, 0);
-            jobsBox.addView(t);
+            if ("queued".equals(j.optString("state")) && !j.optString("id").isEmpty()) {
+                LinearLayout row = new LinearLayout(this);
+                row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                row.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+                Button x = button("빼기", ELEV, TEXT, 36);
+                final String jid = j.optString("id");
+                x.setOnClickListener(v -> removeQueuedJob(jid));
+                row.addView(x, new LinearLayout.LayoutParams(-2, dp(36)));
+                jobsBox.addView(row);
+            } else if (("failed".equals(j.optString("state")) || "cancelled".equals(j.optString("state"))) && !j.optString("folder").isEmpty()) {
+                LinearLayout row = new LinearLayout(this);
+                row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                row.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+                Button r = button("다시 시도", ACCENT, Color.WHITE, 36);
+                final JSONObject jj = j;
+                r.setOnClickListener(v -> {
+                    v.setEnabled(false);
+                    net.execute(() -> {
+                        JSONObject job = new JSONObject();
+                        try { job.put("folder", jj.optString("folder")).put("title", jj.optString("title")); } catch (Exception ignored) { }
+                        boolean ok = postTranslate(job);
+                        main.post(() -> Toast.makeText(this, ok ? "🥕 다시 시작했어요" : "아직 안 돼요. 당근 화면이 다 뜬 뒤에 다시 눌러 주세요.", Toast.LENGTH_LONG).show());
+                    });
+                });
+                row.addView(r, new LinearLayout.LayoutParams(-2, dp(36)));
+                jobsBox.addView(row);
+            } else jobsBox.addView(t);
             if ("translate".equals(j.optString("state")) && j.optInt("total") > 0) {
                 ProgressBar pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
                 pb.setMax(j.optInt("total"));
@@ -2702,7 +2832,8 @@ public class MainActivity extends Activity {
         String wasCarrot = carrot;
         connected = j != null;
         learnSetup(j);
-        if (j != null) { remoteReady = j.optBoolean("remote", false); remoteWhy = j.optString("remote_why", "도우미가 옛 버전 (v" + j.optInt("version", 0) + ")"); JSONArray ja = j.optJSONArray("jobs"); if (ja != null) remoteJobs = ja; }
+        if (j != null) { remoteReady = j.optBoolean("remote", false); remoteWhy = j.optString("remote_why", "도우미가 옛 버전 (v" + j.optInt("version", 0) + ")"); remoteLoading = j.optBoolean("remote_loading", false); JSONArray ja = j.optJSONArray("jobs"); if (ja != null) remoteJobs = ja; }
+        syncQueuedJobs();
         if (j != null) {
             helperVersion = j.optInt("version", 0);
             installed = j.optBoolean("installed", false);
