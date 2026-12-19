@@ -1460,6 +1460,7 @@ public class MainActivity extends Activity {
     JSONArray queuedJobs = new JSONArray();   // 아직 당근에 못 넘긴 것 (화면 표시용)
 
     boolean autoTranslate() { return prefs().getBoolean("auto_translate", true); }
+    boolean fastMode() { return prefs().getBoolean("fast_mode", true); }
 
     void startRemoteTranslate(String folder, String title) {
         net.execute(() -> {
@@ -1473,7 +1474,7 @@ public class MainActivity extends Activity {
                     c.setDoOutput(true);
                     c.setRequestMethod("POST");
                     c.setRequestProperty("Content-Type", "application/json");
-                    byte[] body = new JSONObject().put("folder", folder).put("title", title).toString().getBytes("UTF-8");
+                    byte[] body = new JSONObject().put("folder", folder).put("title", title).put("fast", fastMode()).toString().getBytes("UTF-8");
                     c.setFixedLengthStreamingMode(body.length);
                     try (OutputStream os = c.getOutputStream()) { os.write(body); }
                     JSONObject r = readJson(c);
@@ -1494,7 +1495,7 @@ public class MainActivity extends Activity {
                         try { box = new JSONObject(t == null || t.trim().isEmpty() ? "{}" : t); } catch (Exception e) { box = new JSONObject(); }
                         JSONArray jobs = box.optJSONArray("jobs");
                         if (jobs == null) jobs = new JSONArray();
-                        JSONObject job = new JSONObject().put("id", "a" + System.currentTimeMillis()).put("folder", folder).put("title", title);
+                        JSONObject job = new JSONObject().put("id", "a" + System.currentTimeMillis()).put("folder", folder).put("title", title).put("fast", fastMode());
                         jobs.put(job);
                         box.put("jobs", jobs);
                         queued = writeUri(u, box.toString());
@@ -1522,7 +1523,7 @@ public class MainActivity extends Activity {
         switch (st) {
             case "queued": return "⏳ 대기 중 (당근이 켜지거나 앞 번역이 끝나면 시작)";
             case "import": return "📥 가져오는 중";
-            case "translate": return "✍ 번역 중 " + (total > 0 ? done + "/" + total : "");
+            case "translate": return "✍ 번역 중 " + (total > 0 ? done + "/" + total : "") + (j.optInt("working") > 0 ? " · 지금 " + j.optInt("working") + "쪽 작업 중" : "") + "\n(폰에서는 한 쪽에 몇 분 걸려요. 끄지 말고 기다려 주세요)";
             case "done": return "✔ 완성! 갤러리에 들어가요";
             case "partial": return "△ 일부만 완성 " + done + "/" + total;
             case "cancelled": return "■ 취소됨";
@@ -1568,7 +1569,7 @@ public class MainActivity extends Activity {
             c.setDoOutput(true);
             c.setRequestMethod("POST");
             c.setRequestProperty("Content-Type", "application/json");
-            byte[] body = new JSONObject().put("folder", job.optString("folder")).put("title", job.optString("title")).put("id", job.optString("id")).toString().getBytes("UTF-8");
+            byte[] body = new JSONObject().put("folder", job.optString("folder")).put("title", job.optString("title")).put("id", job.optString("id")).put("fast", job.optBoolean("fast", fastMode())).toString().getBytes("UTF-8");
             c.setFixedLengthStreamingMode(body.length);
             try (OutputStream os = c.getOutputStream()) { os.write(body); }
             return readJson(c).optBoolean("ok");
@@ -1717,6 +1718,9 @@ public class MainActivity extends Activity {
             g.setOnClickListener(v -> openGalleryApp());
             addFull(jobsBox, g, 44, 10);
         }
+        Button lg2 = button("기록 보기 (멈추거나 튕기면 캡처해서 보내 주세요)", ELEV, TEXT, 40);
+        lg2.setOnClickListener(v -> showLauncherLog());
+        addFull(jobsBox, lg2, 40, 8);
     }
 
     /** Download/CarrotMangaTranslator/launcher-log.txt + 최신본 폴더 상태 → 창으로 보여 줌 (문제 찾기용) */
@@ -1724,6 +1728,13 @@ public class MainActivity extends Activity {
         java.io.File dir = new java.io.File(android.os.Environment.getExternalStorageDirectory(), "Download/CarrotMangaTranslator");
         StringBuilder sb = new StringBuilder();
         sb.append("앱 ").append(myVersionName()).append(" / 도우미 v").append(helperVersion).append(" / ").append(helperSession).append("\n");
+        java.io.File diag = new java.io.File(dir, ".carrot-diag.txt");
+        if (diag.isFile()) {
+            try (InputStream in = new java.io.FileInputStream(diag)) {
+                long ago = (System.currentTimeMillis() - diag.lastModified()) / 1000;
+                sb.append("── 당근 상태 (").append(ago < 120 ? ago + "초" : (ago / 60) + "분").append(" 전) ──\n").append(new String(readAllBytes(in), "UTF-8").trim()).append("\n\n");
+            } catch (Exception ignored) { }
+        }
         java.io.File up = new java.io.File(dir, ".carrot-update");
         for (String n : new String[]{"carrot.sh", "inbox_server.py"}) {
             java.io.File f = new java.io.File(up, n);
@@ -1749,7 +1760,7 @@ public class MainActivity extends Activity {
         tv.setPadding(dp(16), dp(8), dp(16), dp(8));
         android.widget.ScrollView sv = new android.widget.ScrollView(this);
         sv.addView(tv);
-        new AlertDialog.Builder(this).setTitle("실행기 기록").setView(sv).setPositiveButton("닫기", null).show();
+        new AlertDialog.Builder(this).setTitle("기록 (튕김·멈춤 원인 찾기)").setView(sv).setPositiveButton("닫기", null).show();
     }
 
     void openGalleryApp() {
@@ -3153,6 +3164,13 @@ public class MainActivity extends Activity {
         auto.setChecked(autoTranslate());
         auto.setOnCheckedChangeListener((v, on) -> prefs().edit().putBoolean("auto_translate", on).apply());
         root.addView(auto);
+        android.widget.CheckBox fast = new android.widget.CheckBox(this);
+        fast.setText("폰 빠른 모드 (검수·배치 다듬기 빼고 빠르게)");
+        fast.setTextColor(TEXT);
+        fast.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        fast.setChecked(fastMode());
+        fast.setOnCheckedChangeListener((v, on) -> prefs().edit().putBoolean("fast_mode", on).apply());
+        root.addView(fast);
         root.addView(bottom);
         openDeckButton.setOnClickListener(v -> openDroidDeck());
         sendButton.setOnClickListener(v -> send());

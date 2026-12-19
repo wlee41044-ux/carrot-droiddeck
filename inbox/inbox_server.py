@@ -22,7 +22,7 @@ import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-VERSION = 15
+VERSION = 16
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 INBOX = os.path.abspath(ARGS[0] if ARGS else "./CarrotInbox")
 PORT = int(ARGS[1]) if len(ARGS) > 1 else 38517
@@ -814,11 +814,11 @@ def cdp_eval(expression, timeout=60):
 
 # 당근 화면 안에서 돌아가는 부분. 시작만 하고 바로 돌아옴(진행은 window.__carrotPhone 에 기록)
 REMOTE_JS = r"""
-(async (jobId, folder, title, workTitle) => {
+(async (jobId, folder, title, workTitle, fast) => {
   const api = window.mangaApi;
   if (!api) throw new Error('당근 화면이 아직 준비되지 않았어요');
   const all = window.__carrotPhone = window.__carrotPhone || {};
-  const st = all[jobId] = { state: 'queued', done: 0, total: 0, error: null, chapterIds: [] };
+  const st = all[jobId] = { state: 'queued', done: 0, total: 0, error: null, chapterIds: [], doneBase: 0, cur: [] };
   const fail = (e) => { st.state = 'failed'; st.error = String((e && e.message) || e).slice(0, 400); };
   // 여러 번 보내도 하나씩 차례로 (당근은 번역 흐름을 한 번에 하나만 돌림)
   window.__carrotPhoneQueue = (window.__carrotPhoneQueue || Promise.resolve()).then(async () => {
@@ -860,10 +860,32 @@ REMOTE_JS = r"""
           bubbleLayout: ui.bubbleLayoutWorkflowDefault ?? false, naturalLayout: ui.naturalTextLayoutDefault ?? false,
           erasureEngine: ui.codexErasureDefault ? 'codex' : 'local' };
       }
+      if (fast) {
+        // 폰 빠른 모드: 검수·배치 다듬기 같은 추가 단계 빼고, 앞뒤 문맥은 핵심만
+        plan = Object.assign({}, plan, {
+          stages: plan.stages.filter((s) => s !== 'review' && s !== 'layout'),
+          cumulativeDetail: 'essential',
+        });
+      }
       st.state = 'translate';
-      const r = await api.startPageWorkflow({ plan, selection });
-      st.state = r.status === 'completed' ? 'done' : r.status;
-      if (r.issues && r.issues.length) st.error = r.issues.slice(0, 3).map((i) => i.message).join(' / ').slice(0, 400);
+      // 폰은 메모리가 적어서 4쪽씩 나눠서 (중간에 꺼져도 끝난 쪽은 남음)
+      const CHUNK = 4;
+      const issues = [];
+      let bad = 0;
+      for (const sel of selection) {
+        for (let i = 0; i < sel.pageIds.length; i += CHUNK) {
+          const ids = sel.pageIds.slice(i, i + CHUNK);
+          st.cur = ids;
+          const r = await api.startPageWorkflow({ plan, selection: [{ chapterId: sel.chapterId, pageIds: ids }] });
+          if (r.status !== 'completed') bad++;
+          if (r.issues && r.issues.length) issues.push(...r.issues.map((x) => x.message));
+          if (r.status === 'cancelled') { st.state = 'cancelled'; st.cur = []; return; }
+          st.doneBase += ids.length;
+          st.cur = [];
+        }
+      }
+      st.state = bad ? 'partial' : 'done';
+      if (issues.length) st.error = issues.slice(0, 3).join(' / ').slice(0, 400);
     } catch (e) { fail(e); }
   });
   return true;
@@ -879,9 +901,10 @@ PROGRESS_JS = r"""
   for (const id of ids) {
     const st = all[id];
     if (!st) { out[id] = null; continue; }
-    const mine = pages.filter((p) => st.chapterIds.includes(p.chapterId));
-    const done = mine.filter((p) => p.phase === 'completed').length;
-    out[id] = { state: st.state, total: st.total, done: st.state === 'done' ? st.total : done, error: st.error };
+    const cur = pages.filter((p) => (st.cur || []).includes(p.pageId));
+    const done = (st.doneBase || 0) + cur.filter((p) => p.phase === 'completed').length;
+    const working = cur.filter((p) => p.phase === 'processing').length;
+    out[id] = { state: st.state, total: st.total, done: st.state === 'done' ? st.total : Math.min(done, st.total), working, error: st.error };
   }
   return out;
 })(%s)
@@ -912,23 +935,23 @@ def job_sources(folder_win):
     raise RuntimeError("당근이 읽을 수 있는 그림(jpg·png·webp)이나 ZIP·PDF가 없어요. 폴더 안: %s" % ", ".join(names[:6]))
 
 
-def remote_start(folder_win, title):
+def remote_start(folder_win, title, fast=True):
     sources = job_sources(folder_win)
     first = None
     for i, src in enumerate(sources):
         t = title if len(sources) == 1 else "%s - %d" % (title, i + 1)
-        jid = _remote_start_one(src, t)
+        jid = _remote_start_one(src, t, fast)
         first = first or jid
     return first
 
 
-def _remote_start_one(folder_win, title):
+def _remote_start_one(folder_win, title, fast=True):
     with remote_lock:   # 같은 것이 이미 진행 중이면 또 시작하지 않음
         for j in remote_jobs.values():
             if j.get("folder") == folder_win and j["state"] in ("queued", "import", "translate"):
                 return j["id"]
     job_id = "j%d%03d" % (int(time.time() * 1000), int.from_bytes(os.urandom(2), "big") % 1000)
-    args = json.dumps([job_id, folder_win, title, REMOTE_WORK], ensure_ascii=False)[1:-1]
+    args = json.dumps([job_id, folder_win, title, REMOTE_WORK, bool(fast)], ensure_ascii=False)[1:-1]
     cdp_eval(REMOTE_JS % args, timeout=30)
     with remote_lock:
         remote_jobs[job_id] = {"id": job_id, "title": title, "folder": folder_win, "state": "queued", "done": 0, "total": 0, "error": None, "at": time.time()}
@@ -951,7 +974,7 @@ def remote_refresh():
             if r is None:          # 당근이 다시 켜져서 기록이 사라짐
                 j["state"], j["error"] = "failed", "당근이 다시 켜져서 번역이 멈췄어요. 다시 보내 주세요."
             else:
-                j.update({k: r.get(k) for k in ("state", "done", "total", "error")})
+                j.update({k: r.get(k) for k in ("state", "done", "total", "error", "working")})
 
 
 def remote_status():
@@ -1017,7 +1040,66 @@ def mirror_results():
     return copied
 
 
+def _meminfo():
+    m = {}
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                k, v = line.split(":", 1)
+                m[k] = int(v.split()[0]) // 1024
+    except Exception:
+        pass
+    return m
+
+
+def _carrot_rss_mb():
+    total = 0
+    for pid in game_app_pids():
+        try:
+            with open("/proc/%d/status" % pid) as f:
+                for line in f:
+                    if line.startswith("VmRSS:"):
+                        total += int(line.split()[1]) // 1024
+        except Exception:
+            pass
+    return total
+
+
+def write_diag():
+    """폰 저장소에 상태 기록 (당근이나 DroidDeck이 꺼져도 남아서 폰 앱이 보여 줌)"""
+    if not DECK_DIR or not os.path.isdir(DECK_DIR):
+        return
+    m = _meminfo()
+    lines = ["%s 기록" % time.strftime("%m-%d %H:%M:%S"),
+             "당근: %s / 당근 메모리 %d MB" % (carrot_state(), _carrot_rss_mb()),
+             "폰 메모리: 남음 %s MB / 전체 %s MB / 스왑 남음 %s MB" % (m.get("MemAvailable", "?"), m.get("MemTotal", "?"), m.get("SwapFree", "?"))]
+    with remote_lock:
+        for j in sorted(remote_jobs.values(), key=lambda j: -j["at"])[:3]:
+            lines.append("작업 %s: %s %s/%s %s" % (j["title"], j["state"], j.get("done"), j.get("total"), (j.get("error") or "")[:120]))
+    logs = os.path.join(DATA, "logs") if DATA else ""
+    try:
+        files = [os.path.join(logs, n) for n in os.listdir(logs)] if logs and os.path.isdir(logs) else []
+        files = [f for f in files if os.path.isfile(f)]
+        if files:
+            newest = max(files, key=os.path.getmtime)
+            with open(newest, "rb") as f:
+                f.seek(max(0, os.path.getsize(newest) - 6000))
+                tail = f.read().decode("utf-8", "replace").splitlines()[-25:]
+            lines.append("--- 당근 기록 (%s) ---" % os.path.basename(newest))
+            lines += [t[:220] for t in tail]
+    except Exception as e:
+        lines.append("당근 기록 못 읽음: %s" % e)
+    p = os.path.join(DECK_DIR, ".carrot-diag.txt")
+    try:
+        with open(p + ".tmp", "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        os.replace(p + ".tmp", p)
+    except Exception:
+        pass
+
+
 def results_watch():
+    last_diag = 0.0
     while True:
         try:
             mirror_results()
@@ -1025,6 +1107,12 @@ def results_watch():
             remote_mailbox()
         except Exception as e:
             log("완성본 확인 오류: %s" % e)
+        if time.time() - last_diag > 20:
+            last_diag = time.time()
+            try:
+                write_diag()
+            except Exception:
+                pass
         time.sleep(4)
 
 
@@ -1049,7 +1137,7 @@ def remote_mailbox():
         jid = str(j.get("id"))
         title = clean_name(str(j.get("title", "")), "폰 원고")
         try:
-            remote_start(str(j.get("folder", "")), title)
+            remote_start(str(j.get("folder", "")), title, j.get("fast", True) is not False)
             jobs_done_ids.add(jid)
         except CarrotNotReady:
             return   # 당근 화면이 뜨는 중 → 실패로 치지 않고 다음에 다시
@@ -1204,7 +1292,7 @@ class Handler(BaseHTTPRequestHandler):
                 req_id = str(body.get("id", ""))
                 if req_id and req_id in jobs_done_ids:   # 도우미가 우편함에서 이미 시작한 것
                     return self.send_json(200, {"ok": True, "job": None, "already": True})
-                job = remote_start(folder, title)
+                job = remote_start(folder, title, body.get("fast", True) is not False)
                 if req_id:
                     jobs_done_ids.add(req_id)
                 return self.send_json(200, {"ok": True, "job": job})
