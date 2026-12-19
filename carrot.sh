@@ -282,24 +282,72 @@ else
   fi
 
 # =====================================================================
-  step "조용히 설치하기 (화면 없이 1~10분)"
+  step "앱 파일 풀어 놓기 (설치 프로그램 없이 직접 설치, 1~5분)"
 # =====================================================================
-  # NSIS 설치 프로그램: /S = 조용한 설치, /D= 설치 폴더(반드시 마지막, 따옴표 없이)
-  # 데이터 폴더 선택 화면은 /S에서 건너뛰고 기본값 <설치폴더>\data 를 사용합니다.
-  info "설치 위치: $APP_DIR_WIN  (데이터: $APP_DIR_WIN\\data)"
-  proton_run "$SETUP" /S "/D=$APP_DIR_WIN"
-  rc=$?
-  info "설치 프로그램 종료 코드: $rc"
-  # 설치기가 비동기로 끝나는 경우를 대비해 최대 3분 대기
-  for i in $(seq 1 36); do [ -f "$APP_EXE" ] && break; sleep 5; done
-  if [ ! -f "$APP_EXE" ]; then
-    FOUND=$(find "$PFX/drive_c" -iname "$APP_EXE_NAME" -not -path '*/windows/*' 2>/dev/null | head -n1)
-    [ -n "$FOUND" ] && { APP_EXE="$FOUND"; APP_DIR=$(dirname "$FOUND"); }
+  # NSIS 설치 프로그램을 Proton으로 돌리면 설치 스크립트의 권한/경로 검사에서
+  # 종료 코드 2로 취소되는 경우가 있어, 7-Zip으로 설치 파일 안의 앱 압축(app-64.zip)을
+  # 직접 꺼내 C:\CarrotMangaTranslator 에 풉니다. (데이터 폴더: 그 안의 data)
+  SEVENZ=""
+  find_7z() { for c in 7z 7zz 7za; do command -v "$c" >/dev/null 2>&1 && { SEVENZ=$c; return 0; }; done; return 1; }
+  if ! find_7z && command -v apt-get >/dev/null 2>&1; then
+    info "압축 해제 도구(7-Zip)를 설치합니다…"
+    apt-get update -y >/dev/null 2>&1
+    apt-get install -y p7zip-full >/dev/null 2>&1 || apt-get install -y 7zip >/dev/null 2>&1
+    find_7z
   fi
-  [ -f "$APP_EXE" ] || fail "설치가 끝났는데 $APP_EXE_NAME 이 보이지 않습니다 (종료 코드 $rc)." \
-    "bash ~/carrot.sh debug 로 다시 시도하고, 그래도 안 되면 README의 '방법 B'를 사용하세요."
-  ok "설치 완료: $APP_EXE"
-  [ -f "$APP_DIR/data-root.txt" ] && info "데이터 폴더 설정: $(tr -d '\r\0' < "$APP_DIR/data-root.txt" | tr -cd '[:print:]')"
+
+  INSTALLED_BY=""
+  if [ -n "$SEVENZ" ]; then
+    ok "7-Zip: $SEVENZ"
+    X="$BASE/extract"; rm -rf "$X"; mkdir -p "$X/setup" "$X/app"
+    info "설치 파일 열기…"
+    if "$SEVENZ" x -y -o"$X/setup" "$SETUP" >"$LOGDIR/7z-setup.txt" 2>&1; then
+      PKG=$(find "$X/setup" -type f \( -iname 'app-64.zip' -o -iname 'app-64.7z' -o -iname 'app-*.zip' -o -iname 'app-*.7z' \) 2>/dev/null | head -n1)
+      if [ -n "$PKG" ]; then
+        info "앱 압축 발견: $(basename "$PKG") ($(du -h "$PKG" | cut -f1))"
+        "$SEVENZ" x -y -o"$X/app" "$PKG" >"$LOGDIR/7z-app.txt" 2>&1 || warn "앱 압축 해제 중 오류 (로그: $LOGDIR/7z-app.txt)"
+      else
+        # 압축 없이 파일이 바로 들어 있는 형식이면 그대로 사용
+        cp -a "$X/setup/." "$X/app/" 2>/dev/null
+      fi
+      SRC_EXE=$(find "$X/app" -type f -iname "$APP_EXE_NAME" 2>/dev/null | head -n1)
+      if [ -n "$SRC_EXE" ]; then
+        SRC_DIR=$(dirname "$SRC_EXE")
+        mkdir -p "$APP_DIR"
+        # 예전 프로그램 파일은 지우되 data(작업 데이터)는 보존
+        find "$APP_DIR" -mindepth 1 -maxdepth 1 ! -name data ! -name data-root.txt -exec rm -rf {} + 2>/dev/null
+        cp -a "$SRC_DIR/." "$APP_DIR/" && INSTALLED_BY="7z"
+      else
+        warn "설치 파일 안에서 $APP_EXE_NAME 을 찾지 못했습니다. (목록: $LOGDIR/7z-setup.txt)"
+      fi
+    else
+      warn "7-Zip이 설치 파일을 열지 못했습니다. (로그: $LOGDIR/7z-setup.txt)"
+    fi
+    rm -rf "$X"
+  else
+    warn "7-Zip을 설치하지 못해 Windows 설치 프로그램으로 시도합니다."
+  fi
+
+  if [ -z "$INSTALLED_BY" ]; then
+    # 대안: NSIS 조용한 설치 (/S, /D=는 마지막·따옴표 없이)
+    info "Windows 설치 프로그램으로 조용히 설치 (화면 없이 1~10분)…"
+    proton_run "$SETUP" /S "/D=$APP_DIR_WIN"
+    rc=$?
+    info "설치 프로그램 종료 코드: $rc  (2 = 설치 스크립트가 취소함)"
+    for i in $(seq 1 12); do [ -f "$APP_EXE" ] && break; sleep 5; done
+    [ -f "$APP_EXE" ] && INSTALLED_BY="nsis"
+  fi
+
+  [ -f "$APP_EXE" ] || fail "앱 파일을 설치하지 못했습니다." \
+    "터미널에서 'apt-get install -y p7zip-full' 을 실행한 뒤 다시 시도하거나, README의 '방법 B'를 사용하세요."
+
+  # 데이터 폴더 지정 (앱은 data-root.txt를 UTF-8로 읽음)
+  mkdir -p "$APP_DIR/data"
+  [ -f "$APP_DIR/data/.manga-gemma-translator-data" ] || printf 'manga-gemma-translator data root\r\n' > "$APP_DIR/data/.manga-gemma-translator-data"
+  [ -f "$APP_DIR/data-root.txt" ] || printf '%s' "$APP_DIR_WIN\\data" > "$APP_DIR/data-root.txt"
+  ok "설치 완료 ($INSTALLED_BY): $APP_EXE"
+  info "데이터 폴더: $APP_DIR_WIN\\data"
+  rm -f "$SETUP" "$SETUP.url"   # 공간 절약
 fi
 
 # =====================================================================

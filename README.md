@@ -30,7 +30,7 @@ curl -fsSLo ~/carrot.sh https://raw.githubusercontent.com/wlee41044-ux/carrot-dr
 | `[3단계] Proton 동작 시험` | 가상 Windows 만들기 | **처음만 2~5분** |
 | `[4단계] 최신 설치 파일 주소 찾기` | GitHub에서 최신 버전 확인 | 몇 초 |
 | `[5단계] 설치 파일 내려받기` | 설치 파일 다운로드(%가 올라감) | 와이파이에 따라 1~10분 |
-| `[6단계] 조용히 설치하기` | 화면 없이 자동 설치 | 1~10분 (멈춘 것처럼 보여도 기다리세요) |
+| `[6단계] 앱 파일 풀어 놓기` | 설치 파일 안의 앱을 꺼내 설치 (처음엔 7-Zip 자동 설치) | 1~5분 (멈춘 것처럼 보여도 기다리세요) |
 | `[7단계] 당근망가번역기 실행` | **앱 창이 뜹니다** | 1~3분 |
 
 ✅ **당근망가번역기 창이 뜨면 성공**입니다. 앱을 쓰는 동안 **터미널은 닫지 마세요.**
@@ -123,7 +123,7 @@ bash ~/carrot.sh
 | 2단계 | Proton 미설치 | Steam → 라이브러리 → 도구 → **Proton Experimental (ARM64)** 설치 |
 | 3단계 | 가상 Windows를 못 만듦 | `bash ~/carrot.sh debug` 후 그래도 안 되면 아래 **방법 B** |
 | 4~5단계 | 인터넷 / GitHub 요청 한도 | 잠시 후 다시 실행 (다운로드는 이어받기됨) |
-| 6단계 | 조용한 설치 실패 | `bash ~/carrot.sh debug` 후 그래도 안 되면 **방법 B** |
+| 6단계 | 7-Zip 설치 실패 / 압축 해제 실패 | `apt-get install -y p7zip-full` 후 다시 실행, 그래도 안 되면 **방법 B** |
 | 7단계 | 앱이 바로 꺼짐 | `bash ~/carrot.sh debug` → `~/carrot/logs/steam-0.log` 확인 |
 | 창은 떴는데 화면이 하얗거나 깨짐 | 그래픽 문제 | 앱을 닫고 다시 실행. 그래도 같으면 로그 공유 |
 
@@ -179,13 +179,14 @@ rm -rf ~/carrot ~/carrot.sh
    정확히 이 패턴으로 **끝나는** 것만 고릅니다(`.exe.blockmap`, `latest.yml`, macOS DMG/ZIP, 폰트 모델 릴리스 제외).
    API가 막히면 `/releases/latest` 리다이렉트로 태그를 알아내 주소를 만듭니다.
    받은 뒤 `MZ` 헤더와, 가능하면 릴리스의 `latest.yml` sha512로 검증합니다.
-5. **조용한 설치**: `CarrotSetup.exe /S /D=C:\CarrotMangaTranslator`
-   - 설치 스크립트(`build/installer.nsh`)는 데이터 폴더 선택 화면을 **사용자 지정 페이지**로 추가하는데,
-     `/S` 에서는 페이지가 생략되고 기본값(`<설치 폴더>\data`, 기존 데이터가 있으면 그 위치)을 `data-root.txt`에 기록합니다.
-     오류 메시지 상자도 모두 `/SD IDOK` 라서 조용한 설치에서 멈추지 않습니다.
-   - `/D=` 는 반드시 마지막 인수, 따옴표 없이. 설치 경로 160자 제한이 있어 짧은 영문 경로를 씁니다.
-   - 기본 설치 위치(`%LOCALAPPDATA%\Programs\carrot-manga-translator`) 대신 고정 경로라서 실행 파일을 찾기 쉽습니다.
-     실행 파일 이름은 ASCII인 `CarrotMangaTranslator.exe` 입니다.
+5. **설치 = 압축 풀기**: Windows 설치 프로그램(NSIS)을 Proton으로 `/S` 조용히 돌리면, 설치 스크립트(`build/installer.nsh`)의
+   데이터 폴더·권한 검사에서 **종료 코드 2(스크립트가 취소)** 로 끝나는 경우가 실제로 있었습니다(로그가 남지 않아 원인 특정 불가).
+   그래서 electron-builder 설치 파일 안의 `$PLUGINSDIR/app-64.zip` 을 **7-Zip으로 꺼내** `C:\CarrotMangaTranslator` 에 직접 풉니다.
+   - 데이터 폴더는 설치기와 같은 방식으로 `data-root.txt`(UTF-8, `C:\CarrotMangaTranslator\data`)와 `data\.manga-gemma-translator-data` 를 만들어 지정합니다.
+     앱은 이 파일이 없어도 실행 파일 옆 `data` 를 쓰도록 되어 있습니다(`src/main/dataRoot.ts`).
+   - 다시 설치할 때 프로그램 파일만 바꾸고 `data` 는 지우지 않습니다.
+   - 7-Zip을 못 구하면 대안으로 `CarrotSetup.exe /S /D=C:\CarrotMangaTranslator` 를 시도합니다.
+   - 레지스트리 등록·바로가기·제거 프로그램은 만들지 않습니다(이 환경에선 필요 없음).
 6. **실행 옵션**: `--no-sandbox`(Wine엔 크롬 샌드박스 없음), `--disable-gpu --disable-gpu-compositing --disable-gpu-sandbox`
    (소프트웨어 그리기), `--carrot-renderer-recovery`(앱 자체의 하드웨어 가속 끄기 스위치, `src/main/bootstrapGraphicsGpu.ts`).
    20초 안에 꺼지면 실패로 판단해 알려 줍니다.
