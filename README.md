@@ -128,17 +128,17 @@ DroidDeck은 **'게임 추가'로 넣은 exe를 데스크톱·Steam 없이 바�
 
 한 번만 하는 설정 (앱의 **설정 → DroidDeck 게임으로 바로 실행** 화면에 같은 순서로 버튼이 있습니다):
 
-1. **준비하기** — DroidDeck 데스크톱이 열려 있는 상태에서 누르세요. 당근을 폰 저장소 `Download/CarrotMangaTranslator` 로 복사합니다 (작업 데이터는 원래 자리 그대로 씀).
-   버튼이 안 되면 터미널에 `bash ~/carrot.sh deck`.
+1. **준비** — 자동입니다. DroidDeck 데스크톱이 한 번 켜지면 도우미가 당근을 폰 저장소 `Download/CarrotMangaTranslator` 로 알아서 복사합니다 (작업 데이터는 원래 자리 그대로 씀).
+   폴더가 안 생기면 앱의 **준비하기** 버튼, 또는 터미널에 `bash ~/carrot.sh deck`.
 2. DroidDeck → **게임 추가** → 내부 저장소 → `Download` → `CarrotMangaTranslator` → **CarrotMangaTranslator.exe**
 3. 추가된 게임을 길게 눌러 **편집 → 실행 옵션** 에, 앱의 **실행 옵션 복사** 로 복사한 내용을 붙여넣기
-4. 게임 메뉴의 **실행 링크 복사** → 이 앱으로 돌아와 **링크 붙여넣기**
+4. (선택) 앱이 DroidDeck 첫 화면만 열면: 게임 메뉴의 **실행 링크 복사** → 이 앱으로 돌아와 **링크 붙여넣기**
 
 그 뒤로는 앱을 켜면 DroidDeck이 당근을 바로 엽니다. 홈 버튼으로 나와 앱으로 돌아오면 됩니다. 앱에서 보낸 사진은 `Download/CarrotMangaTranslator/Inbox` 에 저장되고, 당근에서는 `Z:\root\Storage\Download\CarrotMangaTranslator\Inbox` 로 보입니다.
 
 - DroidDeck 설정의 **Linux에서 휴대폰 저장소** 는 켜 두세요.
 - 이 방식은 DroidDeck의 Proton(별도 Wine 환경)을 쓰므로 **Claude 로그인은 처음 한 번 다시** 해야 할 수 있습니다.
-- 실기기에서 아직 확인되지 않은 방법입니다. 안 되면 **연결 해제** 를 누르면 원래 방식(데스크톱 + 도우미)으로 돌아갑니다.
+- 실기기에서 아직 확인되지 않은 방법입니다. 안 되면 **게임 방식 끄기** 를 누르면 원래 방식(데스크톱 + 도우미)으로 돌아갑니다.
 
 ### 앱을 켜면: 당근부터 실행 → 실행 확인 → 화면 표시
 앱을 열면 먼저 **시작 화면**이 나오고 아래 3개를 차례로 확인합니다.

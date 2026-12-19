@@ -320,11 +320,20 @@ fit_window_bg() {
   ) >/dev/null 2>&1 &
 }
 
+# 폰 저장소 사본(DroidDeck 게임용)을 알아서 만들고 최신으로 유지 (백그라운드, 데스크톱 없이 켜기용)
+auto_deck() {
+  [ -f "$APP_DIR/$APP_EXE_NAME" ] && [ -d "$HOME/Storage/Download" ] && [ -w "$HOME/Storage/Download" ] || return 0
+  [ "$(cat "$DECK_DIR/.carrot-sync" 2>/dev/null)" = "$(deck_stamp)" ] && [ -f "$DECK_DIR/data-root.txt" ] && return 0
+  [ "$(cat "$LOGDIR/deck.status" 2>/dev/null)" = running ] && [ -n "$(find "$LOGDIR/deck.status" -mmin -30 2>/dev/null)" ] && return 0
+  setsid nohup bash "$SELF_PATH" deck >"$LOGDIR/deck.log" 2>&1 </dev/null &
+}
+
 # 자동 실행으로 켜진 경우: 설정에서 꺼져 있으면 바로 종료
 if [ "$MODE" = autorun ] || [ "$MODE" = helper ]; then
   self_update >/dev/null 2>&1
   apply_autostart >/dev/null 2>&1
   command -v python3 >/dev/null 2>&1 && command -v curl >/dev/null 2>&1 && start_inbox >>"$LOGDIR/inbox.log" 2>&1
+  auto_deck
   if [ "$MODE" = helper ]; then
     inbox_running && say "앱 도우미 켜짐 (127.0.0.1:$INBOX_PORT)" || say "앱 도우미를 켜지 못했습니다. 로그: $LOGDIR/inbox.log"
     exit 0
@@ -400,7 +409,7 @@ case "$MODE" in
       say "  1) 게임 화면 → '게임 추가' → 내부 저장소 → Download → CarrotMangaTranslator → CarrotMangaTranslator.exe"
       say "  2) 추가된 당근을 길게 눌러 편집 → '실행 옵션'에 아래 줄을 붙여넣기"
       say "     $DECK_OPTIONS"
-      say "  3) 당근 게임 메뉴 → '실행 링크 복사' → 당근만화번역기 앱 → 설정 → DroidDeck 게임으로 바로 실행 → 링크 붙여넣기"
+      say "  그다음부터는 당근만화번역기 앱만 켜면 DroidDeck이 당근을 바로 엽니다."
       say ""
       say "원고 폴더(당근에서 보이는 위치): $INBOX_WIN"
       echo ok > "$LOGDIR/deck.status"
@@ -792,7 +801,7 @@ say "   ▶ Claude 로그인 시 주소가 이 터미널에 표시됩니다."
 say ""
 start_inbox
 apply_pending_settings
-[ -f "$DECK_DIR/$APP_EXE_NAME" ] && deck_sync >/dev/null 2>&1 && info "DroidDeck 게임용 사본도 최신으로 맞췄습니다."
+auto_deck; info "DroidDeck 게임용 사본(폰 Download/CarrotMangaTranslator)은 뒤에서 자동으로 맞춥니다."
 info "원고 넣기: 당근만화번역기 앱 → 원고 보내기 후, 당근에서 '새 원본 추가' → $INBOX_WIN 안의 폴더 선택"
 # 당근의 '새 원본 추가' 파일 창이 처음부터 C:\CarrotInbox(당근 보내기 앱으로 받은 사진)에서 열리게
 DATA_DIR="$APP_DIR/data"

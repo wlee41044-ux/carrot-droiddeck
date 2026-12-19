@@ -355,13 +355,13 @@ public class MainActivity extends Activity {
             return;
         }
         stepLine(gateStep1, 2, "DroidDeck 앱");
-        if (!connected && deckLink() != null) {
+        if (!connected && deckDirect()) {
             // DroidDeck 게임 방식: 링크로 당근을 바로 띄움 (데스크톱·도우미 없이)
             stepLine(gateStep2, 2, "DroidDeck 게임으로 연결됨");
             stepLine(gateStep3, 1, "당근망가번역기 바로 실행");
             gateTitle.setText("DroidDeck에서 당근을 여는 중");
-            gateDetail.setText("DroidDeck이 당근을 바로 띄워요. 당근 창이 뜨면 이 앱으로 언제든 돌아와 원고를 보낼 수 있어요.");
-            gateButtons("당근 열기", this::openDeckLink, "앱 화면으로 들어가기", this::enterApp);
+            gateDetail.setText("DroidDeck이 당근을 바로 띄워요. 당근 창이 뜨면 이 앱으로 언제든 돌아와 원고를 보낼 수 있어요.\n\nDroidDeck 첫 화면만 보이면 아직 당근을 '게임 추가'하지 않은 거예요 → 설정 → DroidDeck 게임으로 바로 실행 (2·3번).");
+            gateButtons("당근 열기", this::openDeckLink, "게임 추가 방법 보기", () -> { enterApp(); openSection("deckgame", "DroidDeck 게임으로 바로 실행"); });
             if (!deckOpenedOnce && resumed) {
                 deckOpenedOnce = true;
                 main.postDelayed(() -> { if (!connected && !inApp && resumed) openDeckLink(); }, 800);
@@ -482,7 +482,7 @@ public class MainActivity extends Activity {
         status.setPadding(dp(10), dp(5), dp(10), dp(5));
         status.setBackground(round(CARD, 20, LINE));
         status.setOnClickListener(v -> {
-            if (!connected && deckLink() != null) openDeckLink();
+            if (!connected && deckDirect()) openDeckLink();
             else if (!"running".equals(carrot)) showGate();
             else openDroidDeck();
         });
@@ -687,7 +687,7 @@ public class MainActivity extends Activity {
 
     void updateHome() {
         if (homeBanner == null) return;
-        if (!connected && deckLink() != null) {
+        if (!connected && deckDirect()) {
             homeBanner.setText("▶ 당근 열기 (DroidDeck 게임으로 바로 실행)");
             homeBanner.setBackground(round(ACCENT_SOFT, 10, ACCENT_BD));
             homeBanner.setOnClickListener(v -> openDeckLink());
@@ -1199,12 +1199,28 @@ public class MainActivity extends Activity {
         return getSharedPreferences("app", MODE_PRIVATE).getString("deck_link", null);
     }
 
+    /** 폰 저장소에 당근 사본이 있거나(도우미가 알려 줌) 실행 링크가 있으면 DroidDeck 게임 방식으로 바로 켬 */
+    boolean deckDirect() {
+        android.content.SharedPreferences p = getSharedPreferences("app", MODE_PRIVATE);
+        return !p.getBoolean("deck_off", false) && (deckLink() != null || p.getBoolean("deck_ready", false));
+    }
+
+    /** DroidDeck이 '게임 추가'로 등록한 당근 exe를 바로 실행 (exe 경로로 찾음 → 링크 복사 불필요) */
+    static final String DECK_EXE_DOC = "primary:Download/CarrotMangaTranslator/CarrotMangaTranslator.exe";
+
     /** DroidDeck이 당근(추가한 게임)을 바로 실행. 이미 실행 중이면 그 화면으로 돌아감 */
     boolean openDeckLink() {
         String link = deckLink();
-        if (link == null) return false;
         try {
-            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(link)).setPackage(DROIDDECK_PACKAGE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            Intent i;
+            if (link != null) {
+                i = new Intent(Intent.ACTION_VIEW, Uri.parse(link)).setPackage(DROIDDECK_PACKAGE);
+            } else {
+                // DroidDeck은 VIEW로 받은 .exe가 '추가한 게임' 폴더 안에 있으면 그 게임을 실행함
+                Uri exe = android.provider.DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", DECK_EXE_DOC);
+                i = new Intent(Intent.ACTION_VIEW, exe).setClassName(DROIDDECK_PACKAGE, DROIDDECK_PACKAGE + ".FrontEndActivity");
+            }
+            startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             deckLinkOpenedAt = System.currentTimeMillis();
             return true;
         } catch (Exception e) {
@@ -1225,13 +1241,14 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "복사된 실행 링크가 없어요. DroidDeck에서 당근 게임 → '실행 링크 복사'를 먼저 눌러 주세요.", Toast.LENGTH_LONG).show();
             return;
         }
-        getSharedPreferences("app", MODE_PRIVATE).edit().putString("deck_link", m.group()).apply();
+        getSharedPreferences("app", MODE_PRIVATE).edit().putString("deck_link", m.group()).putBoolean("deck_off", false).apply();
         Toast.makeText(this, "연결했어요: " + m.group(), Toast.LENGTH_SHORT).show();
         renderSection();
         updateHome();
     }
 
     void prepareDeck() {
+        getSharedPreferences("app", MODE_PRIVATE).edit().putBoolean("deck_off", false).apply();
         if (connected && helperVersion >= 5) {
             if (deckPrepLog != null) deckPrepLog.setText("준비 중… (처음엔 당근 프로그램 복사로 몇 분 걸려요)");
             net.execute(() -> {
@@ -1264,7 +1281,10 @@ public class MainActivity extends Activity {
                         deckPrepLog.setText(("ok".equals(st) ? "✔ 준비 완료\n\n" : "fail".equals(st) ? "✘ 준비 실패\n\n" : "준비 중…\n\n") + log);
                         deckPrepLog.setTextColor("ok".equals(st) ? OK : "fail".equals(st) ? ERR : DIM);
                     }
-                    if (r != null) deckReady = r.optBoolean("ready", deckReady);
+                    if (r != null) {
+                        deckReady = r.optBoolean("ready", deckReady);
+                        getSharedPreferences("app", MODE_PRIVATE).edit().putBoolean("deck_ready", deckReady).apply();
+                    }
                     if ("running".equals(st) || r == null) main.postDelayed(this, 2000);
                 });
             });
@@ -1275,16 +1295,17 @@ public class MainActivity extends Activity {
         String link = deckLink();
         LinearLayout k0 = card(c, null);
         k0.addView(text("DroidDeck의 '추가한 게임'으로 당근을 등록하면, 이 앱에서 누르자마자 DroidDeck이 당근을 바로 띄워요.\n데스크톱 열기·터미널이 필요 없어요. (한 번만 설정)", 14, DIM, false));
-        TextView st = text(link != null ? "✔ 연결됨: " + link : "○ 아직 연결 안 됨", 14, link != null ? OK : SUB, true);
+        boolean direct = deckDirect();
+        TextView st = text(link != null ? "✔ 연결됨: " + link : direct ? "✔ 준비됨 (2·3번을 했다면 바로 열려요)" : "○ 아직 준비 안 됨 (1번부터)", 14, direct ? OK : SUB, true);
         st.setPadding(0, dp(8), 0, 0);
         k0.addView(st);
-        if (link != null) {
+        if (direct) {
             Button run = button("당근 바로 열기 (시험)", ACCENT, Color.WHITE, 48);
             run.setOnClickListener(v -> openDeckLink());
             addFull(k0, run, 48, 10);
         }
 
-        LinearLayout k1 = card(c, "1. 폰 저장소에 당근 준비" + (deckReady ? "  ✔" : ""));
+        LinearLayout k1 = card(c, "1. 폰 저장소에 당근 준비" + (direct ? "  ✔" : ""));
         k1.addView(text("당근 프로그램을 폰의 Download/CarrotMangaTranslator 폴더로 복사해요. (작업·모델 데이터는 지금 그대로 같이 써요)\n"
                 + (connected && helperVersion >= 5 ? "DroidDeck 데스크톱이 켜져 있으면 버튼만 누르면 돼요." : "DroidDeck 데스크톱 터미널에 명령을 붙여넣어야 해요."), 14, DIM, false));
         Button prep = button(deckReady ? "다시 준비 (당근 업데이트 후)" : "준비하기", deckReady ? CARD : ACCENT, deckReady ? TEXT : Color.WHITE, 48);
@@ -1311,8 +1332,8 @@ public class MainActivity extends Activity {
         });
         addFull(k3, copy, 46, 10);
 
-        LinearLayout k4 = card(c, "4. 실행 링크 연결");
-        k4.addView(text("DroidDeck에서 당근 게임 메뉴 → '실행 링크 복사' → 이 앱으로 돌아와 아래 버튼.", 14, DIM, false));
+        LinearLayout k4 = card(c, "4. (선택) 실행 링크 연결");
+        k4.addView(text("보통은 안 해도 돼요. '당근 바로 열기'를 눌렀는데 DroidDeck이 첫 화면만 보여 주면, DroidDeck에서 당근 게임 메뉴 → '실행 링크 복사' → 여기로 돌아와 아래 버튼.", 14, DIM, false));
         Button paste = button("복사한 링크 붙여넣기", ACCENT, Color.WHITE, 48);
         paste.setOnClickListener(v -> pasteDeckLink());
         addFull(k4, paste, 48, 10);
@@ -1320,6 +1341,11 @@ public class MainActivity extends Activity {
             Button off = button("연결 해제", CARD, TEXT, 44);
             off.setOnClickListener(v -> { getSharedPreferences("app", MODE_PRIVATE).edit().remove("deck_link").apply(); renderSection(); updateHome(); });
             addFull(k4, off, 44, 8);
+        }
+        if (direct) {
+            Button off2 = button("게임 방식 끄기 (데스크톱 방식으로)", CARD, TEXT, 44);
+            off2.setOnClickListener(v -> { getSharedPreferences("app", MODE_PRIVATE).edit().remove("deck_link").putBoolean("deck_off", true).apply(); renderSection(); updateHome(); });
+            addFull(k4, off2, 44, 8);
         }
 
         infoCard(c, "알아 두기", "• 이 방식으로 켠 당근은 DroidDeck 게임 화면에서 꽉 찬 화면으로 떠요.\n"
@@ -1643,12 +1669,13 @@ public class MainActivity extends Activity {
             installed = j.optBoolean("installed", false);
             progressText = j.optString("progress", "");
             deckReady = j.optBoolean("deck", deckReady);
+            if (j.has("deck")) getSharedPreferences("app", MODE_PRIVATE).edit().putBoolean("deck_ready", deckReady).apply();
             carrot = helperVersion >= HELPER_MIN_VERSION ? j.optString("carrot", "off") : "running";
         } else {
             carrot = "unknown";
         }
         boolean running = connected && "running".equals(carrot);
-        boolean viaLink = !connected && deckLink() != null;
+        boolean viaLink = !connected && deckDirect();
         status.setText(running ? "● 당근 켜짐" : viaLink ? "▶ 당근 열기" : !connected ? "● 연결 안 됨" : "off".equals(carrot) ? "● 당근 꺼짐" : "● 켜는 중");
         status.setTextColor(running ? OK : viaLink ? ACCENT_BD : !connected ? ERR : "off".equals(carrot) ? ERR : ACCENT_BD);
         if (!inApp) updateGate();
@@ -2012,7 +2039,7 @@ public class MainActivity extends Activity {
 
     void send() {
         if (sending || items.isEmpty()) return;
-        final boolean phoneInbox = !connected && deckLink() != null;
+        final boolean phoneInbox = !connected && deckDirect();
         if (!connected && !phoneInbox) {
             resultText.setBackground(round(0xFF2A1C1C, 12, 0xFF5A2F2F));
             resultText.setText("DroidDeck에 연결되지 않았어요.\n\n상단의 '연결 안 됨'을 눌러 다시 연결한 뒤\n'당근으로 보내기'를 누르세요. (고른 페이지는 그대로 있어요)");
