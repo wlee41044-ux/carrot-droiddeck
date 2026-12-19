@@ -246,8 +246,8 @@ kill_all_carrot() {
 # DroidDeck은 '게임 추가'로 고른 .exe를 자체 Proton으로 데스크톱 없이 실행하고, droiddeck://game/<번호> 링크로 바깥 앱에서도 켤 수 있음.
 # DroidDeck의 exe 선택 창은 폰 저장소만 보여 주므로, 앱 프로그램만 폰 저장소에 복사하고 데이터는 리눅스 안 그대로 Z: 경로로 가리킴.
 DECK_OPTIONS="--no-sandbox --disable-gpu --disable-gpu-compositing --disable-gpu-sandbox --carrot-renderer-recovery"
-DECK_LAUNCHER_VERSION=2   # deck/launcher.c 를 바꾸면 올림 (사본 다시 만듦)
-deck_stamp() { printf 'L%s ' "$DECK_LAUNCHER_VERSION"; stat -c '%s.%Y' "$APP_DIR/$APP_EXE_NAME" "$APP_DIR/resources/app.asar" 2>/dev/null | tr '\n' ' '; }
+DECK_LAUNCHER_VERSION=3   # deck/launcher.c 를 바꾸면 올림 (사본 다시 만듦)
+deck_stamp() { stat -c '%s.%Y' "$APP_DIR/$APP_EXE_NAME" "$APP_DIR/resources/app.asar" 2>/dev/null | tr '\n' ' '; }
 # 실행기: 남은 데이터 락을 치우고 당근(CarrotMangaTranslator-app.exe)을 옵션과 함께 실행 (deck/launcher.c)
 get_deck_launcher() {
   local f="$BIN/CarrotLauncher-$DECK_LAUNCHER_VERSION.exe"
@@ -270,7 +270,7 @@ deck_sync() {  # 반환: 0 성공, 1 실패(이유 출력)
   mkdir -p "$DECK_DIR/Inbox" || return 1
   get_deck_launcher || { say "실행기(CarrotLauncher.exe)를 받지 못했습니다. 인터넷 연결을 확인하세요."; return 1; }
   get_inbox_server >/dev/null 2>&1   # 게임 방식에서 쓸 앱 도우미도 최신으로
-  if [ "$(cat "$DECK_DIR/.carrot-sync" 2>/dev/null)" != "$(deck_stamp)" ]; then
+  if [ "$(sed 's/^L[0-9]* //' "$DECK_DIR/.carrot-sync" 2>/dev/null)" != "$(deck_stamp)" ]; then
     say "당근 프로그램을 폰 저장소로 복사합니다 (처음엔 몇 분 걸려요)…"
     local item
     for item in "$APP_DIR"/* "$APP_DIR"/.[!.]*; do
@@ -283,8 +283,13 @@ deck_sync() {  # 반환: 0 성공, 1 실패(이유 출력)
       fi
       cp -rf "$item" "$DECK_DIR/" 2>/dev/null || { say "복사 실패: $item (저장 공간을 확인하세요)"; return 1; }
     done
-    cp -f "$BIN/CarrotLauncher-$DECK_LAUNCHER_VERSION.exe" "$DECK_DIR/$APP_EXE_NAME" || { say "실행기 복사 실패"; return 1; }
+
     deck_stamp > "$DECK_DIR/.carrot-sync"
+  fi
+  # 실행기는 따로 확인해서 바뀌었을 때만 교체 (당근 전체를 다시 복사하지 않음)
+  if ! cmp -s "$BIN/CarrotLauncher-$DECK_LAUNCHER_VERSION.exe" "$DECK_DIR/$APP_EXE_NAME"; then
+    cp -f "$BIN/CarrotLauncher-$DECK_LAUNCHER_VERSION.exe" "$DECK_DIR/$APP_EXE_NAME" || { say "실행기 복사 실패"; return 1; }
+    say "실행기를 v$DECK_LAUNCHER_VERSION 으로 바꿨습니다."
   fi
   # 데이터는 리눅스 안의 원래 폴더를 그대로 사용 (작품·모델·설정 공유)
   printf '%s' "$(winpath "$APP_DIR/data")" > "$DECK_DIR/data-root.txt"
@@ -373,7 +378,9 @@ auto_deck() {
   # 게임 방식으로 당근이 켜져 있으면(파일 사용 중) 사본을 건드리지 않음
   ps -eo args= 2>/dev/null | grep -qi 'carrotmangatranslator-app\.exe' && return 0
   [ -f "$APP_DIR/$APP_EXE_NAME" ] && [ -d "$HOME/Storage/Download" ] && [ -w "$HOME/Storage/Download" ] || return 0
-  [ "$(cat "$DECK_DIR/.carrot-sync" 2>/dev/null)" = "$(deck_stamp)" ] && [ -f "$DECK_DIR/data-root.txt" ] && return 0
+  [ "$(sed 's/^L[0-9]* //' "$DECK_DIR/.carrot-sync" 2>/dev/null)" = "$(deck_stamp)" ] && [ -f "$DECK_DIR/data-root.txt" ] \
+    && [ -f "$DECK_DIR/carrot-linux.txt" ] && [ -s "$BIN/CarrotLauncher-$DECK_LAUNCHER_VERSION.exe" ] \
+    && cmp -s "$BIN/CarrotLauncher-$DECK_LAUNCHER_VERSION.exe" "$DECK_DIR/$APP_EXE_NAME" && return 0
   [ "$(cat "$LOGDIR/deck.status" 2>/dev/null)" = running ] && [ -n "$(find "$LOGDIR/deck.status" -mmin -30 2>/dev/null)" ] && return 0
   setsid nohup bash "$SELF_PATH" deck >"$LOGDIR/deck.log" 2>&1 </dev/null &
 }

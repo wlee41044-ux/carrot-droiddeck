@@ -14,7 +14,10 @@
  *   4) 폰 앱이 '다시 켜기'를 요청했으면(.carrot-restart) 0)부터 다시
  */
 #define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
 #include <windows.h>
+#include <stdio.h>
+#include <stdarg.h>
 #include <tlhelp32.h>
 #include <wchar.h>
 #include <string.h>
@@ -24,6 +27,43 @@
 static const wchar_t *FLAGS[] = {
     L"--no-sandbox", L"--disable-gpu", L"--disable-gpu-compositing",
     L"--disable-gpu-sandbox", L"--carrot-renderer-recovery", NULL};
+
+/* 진단 기록: Download/CarrotMangaTranslator/launcher-log.txt (내 파일 앱으로 열어 볼 수 있음) */
+static FILE *logf;
+static void logw(const wchar_t *fmt, ...) {
+    if (!logf) return;
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    wchar_t msg[2048];
+    va_list ap;
+    va_start(ap, fmt);
+    _vsnwprintf(msg, 2047, fmt, ap);
+    va_end(ap);
+    msg[2047] = 0;
+    char out[6144];
+    int n = WideCharToMultiByte(CP_UTF8, 0, msg, -1, out, sizeof(out), NULL, NULL);
+    if (n > 0) fprintf(logf, "%02d:%02d:%02d %s\n", t.wHour, t.wMinute, t.wSecond, out);
+    fflush(logf);
+}
+
+/* 폰 앱 도우미(127.0.0.1:38517)가 응답하는지 */
+static int helper_up(void) {
+    WSADATA w;
+    if (WSAStartup(MAKEWORD(2, 2), &w)) return 0;
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    int ok = 0;
+    if (s != INVALID_SOCKET) {
+        struct sockaddr_in a;
+        ZeroMemory(&a, sizeof(a));
+        a.sin_family = AF_INET;
+        a.sin_port = htons(38517);
+        a.sin_addr.s_addr = htonl(0x7F000001);
+        ok = connect(s, (struct sockaddr *)&a, sizeof(a)) == 0;
+        closesocket(s);
+    }
+    WSACleanup();
+    return ok;
+}
 
 static int app_running(void) {
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -132,25 +172,55 @@ static void set_browser(const wchar_t *shim) {
     }
 }
 
-/* 리눅스의 carrot.sh game 실행 (Wine 은 PE 가 아닌 리눅스 프로그램을 그대로 실행해 줌) → 끝 표시 파일 기다림 */
-static void run_game_prep(const wchar_t *base, wchar_t info[3][1024]) {
-    if (!safe_unix(info[0]) || !safe_unix(info[1])) return;
-    wchar_t done[MAX_PATH * 2];
-    _snwprintf(done, MAX_PATH * 2, L"%ls\\.carrot-game-done", base);
-    DeleteFileW(done);
-    static wchar_t cmdline[4096];
-    _snwprintf(cmdline, 4096,
-               L"/usr/bin/env HOME=%ls PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/bash %ls game",
-               info[1], info[0]);
+/* 리눅스 프로그램 실행 시도 (Wine 은 PE 가 아닌 파일을 리눅스 프로그램으로 실행) */
+static int spawn(const wchar_t *app, wchar_t *cmdline, const wchar_t *dir, const wchar_t *label) {
     STARTUPINFOW si;
     PROCESS_INFORMATION pi;
     ZeroMemory(&si, sizeof(si));
     si.cb = sizeof(si);
     ZeroMemory(&pi, sizeof(pi));
-    if (!CreateProcessW(NULL, cmdline, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, base, &si, &pi)) return;
+    BOOL ok = CreateProcessW(app, cmdline, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, dir, &si, &pi);
+    logw(L"  %ls: %ls (오류 %lu)", label, ok ? L"성공" : L"실패", ok ? 0UL : GetLastError());
     if (pi.hThread) CloseHandle(pi.hThread);
     if (pi.hProcess) CloseHandle(pi.hProcess);
-    for (int i = 0; i < 30 && !file_exists(done); i++) Sleep(500);   /* 최대 15초 */
+    return ok;
+}
+
+static int wait_file(const wchar_t *p, int ms) {
+    for (int i = 0; i < ms / 250; i++) { if (file_exists(p)) return 1; Sleep(250); }
+    return file_exists(p);
+}
+
+/* 리눅스의 carrot.sh game 실행 → 끝 표시 파일 기다림 (도우미 켜기 + 대기 중인 설정 적용) */
+static void run_game_prep(const wchar_t *base, wchar_t info[3][1024]) {
+    if (!safe_unix(info[0]) || !safe_unix(info[1])) {
+        logw(L"carrot-linux.txt 정보가 없거나 이상함 → 도우미를 켤 수 없음 (데스크톱에서 bash ~/carrot.sh deck)");
+        return;
+    }
+    if (helper_up()) { logw(L"도우미가 이미 응답함 (그래도 게임용으로 다시 켬)"); }
+    wchar_t done[MAX_PATH * 2];
+    _snwprintf(done, MAX_PATH * 2, L"%ls\\.carrot-game-done", base);
+    DeleteFileW(done);
+    static wchar_t args[2048], c1[4096], c2[4096], c3[4096];
+    _snwprintf(args, 2048, L"HOME=%ls PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/bash %ls game", info[1], info[0]);
+    logw(L"도우미 켜기: %ls", args);
+
+    _snwprintf(c1, 4096, L"/usr/bin/env %ls", args);
+    if (spawn(NULL, c1, base, L"방법1 /usr/bin/env") && wait_file(done, 8000)) { logw(L"  → 준비 완료"); goto check; }
+
+    _snwprintf(c2, 4096, L"Z:\\usr\\bin\\env %ls", args);
+    if (spawn(L"Z:\\usr\\bin\\env", c2, base, L"방법2 Z:\\usr\\bin\\env") && wait_file(done, 8000)) { logw(L"  → 준비 완료"); goto check; }
+
+    wchar_t sysdir[MAX_PATH], start[MAX_PATH + 32];
+    GetSystemDirectoryW(sysdir, MAX_PATH);
+    _snwprintf(start, MAX_PATH + 32, L"%ls\\start.exe", sysdir);
+    _snwprintf(c3, 4096, L"\"%ls\" /unix /usr/bin/env %ls", start, args);
+    if (spawn(start, c3, base, L"방법3 start.exe /unix") && wait_file(done, 10000)) { logw(L"  → 준비 완료"); goto check; }
+    logw(L"  → 준비 표시(.carrot-game-done)가 안 생김");
+
+  check:
+    for (int i = 0; i < 12 && !helper_up(); i++) Sleep(500);
+    logw(L"도우미 응답: %ls", helper_up() ? L"예 (앱이 연결됨으로 보여야 함)" : L"아니오");
 }
 
 /* 명령줄에서 첫 인자(실행 파일 이름)를 건너뛴 나머지 */
@@ -178,10 +248,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
         return 1;
     }
 
+    wchar_t logp[MAX_PATH * 2];
+    _snwprintf(logp, MAX_PATH * 2, L"%ls\\launcher-log.txt", base);
+    logf = _wfopen(logp, L"w");
+    logw(L"당근 실행기 v3 시작: %ls", base);
+
     wchar_t info_path[MAX_PATH * 2];
     _snwprintf(info_path, MAX_PATH * 2, L"%ls\\carrot-linux.txt", base);
     static wchar_t info[3][1024];
-    read_lines(info_path, info);
+    int nl = read_lines(info_path, info);
+    logw(L"carrot-linux.txt: %d줄 / %ls / %ls / %ls", nl, info[0], info[1], info[2]);
     set_browser(info[2]);
     wchar_t restart_flag[MAX_PATH * 2];
     _snwprintf(restart_flag, MAX_PATH * 2, L"%ls\\.carrot-restart", base);
@@ -212,7 +288,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     ZeroMemory(&si, sizeof(si));
     si.cb = sizeof(si);
     ZeroMemory(&pi, sizeof(pi));
+    logw(L"당근 실행 (이미 실행 중: %ls)", app_running() ? L"예" : L"아니오");
     if (!CreateProcessW(real, line, NULL, NULL, FALSE, 0, NULL, base, &si, &pi)) {
+        logw(L"당근 실행 실패 (오류 %lu)", GetLastError());
         MessageBoxW(NULL, L"당근망가번역기를 시작하지 못했습니다.", L"당근망가번역기", MB_ICONERROR);
         return 1;
     }
@@ -220,6 +298,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     WaitForSingleObject(pi.hProcess, INFINITE);
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hProcess);
+    logw(L"당근 종료 (코드 %lu)", code);
     if (file_exists(restart_flag)) {   /* 폰 앱에서 '다시 켜기' → 설정 적용 후 다시 */
         DeleteFileW(restart_flag);
         for (int i = 0; i < 20 && app_running(); i++) Sleep(500);
