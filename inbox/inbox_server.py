@@ -17,10 +17,11 @@ import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-VERSION = 1
+VERSION = 2
 INBOX = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "./CarrotInbox")
 PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 38517
 INBOX_WIN = os.environ.get("CARROT_INBOX_WIN", "C:\\CarrotInbox")
+CONFIG = os.environ.get("CARROT_CONFIG", "")   # carrot.sh 설정 파일 (~/carrot/config)
 MAX_BYTES = 80 * 1024 * 1024
 ALLOWED_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif", ".heic", ".heif", ".tif", ".tiff", ".zip", ".cbz", ".pdf"}
 # Windows에서 쓸 수 없는 글자와 제어 문자 제거
@@ -32,6 +33,33 @@ def clean_name(text, fallback):
     text = BAD_CHARS.sub("_", text).strip(" .")
     text = re.sub(r"\.{2,}", ".", text)
     return text[:80] or fallback
+
+
+def read_config():
+    conf = {"SCALE": "1.5", "WINDOW": "maximized", "AUTOSTART": "on"}
+    if CONFIG and os.path.isfile(CONFIG):
+        for line in open(CONFIG, encoding="utf-8"):
+            if "=" in line:
+                k, v = line.strip().split("=", 1)
+                if k in conf:
+                    conf[k] = v
+    return conf
+
+
+def write_config(updates):
+    conf = read_config()
+    conf.update(updates)
+    tmp = CONFIG + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        for k, v in conf.items():
+            f.write("%s=%s\n" % (k, v))
+    os.replace(tmp, CONFIG)
+    return conf
+
+
+def config_json(conf):
+    return {"ok": True, "scale": conf["SCALE"], "window": conf["WINDOW"], "autostart": conf["AUTOSTART"],
+            "note": "당근을 다시 켜면 적용됩니다 (자동 실행은 다음 DroidDeck 시작부터)."}
 
 
 def batch_dir(batch):
@@ -61,6 +89,10 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         if url.path == "/ping":
             return self.send_json(200, {"ok": True, "app": "carrot-droiddeck-inbox", "version": VERSION, "inbox": INBOX_WIN})
+        if url.path == "/config":
+            if not CONFIG:
+                return self.send_json(503, {"ok": False, "error": "설정 파일 위치가 없습니다."})
+            return self.send_json(200, config_json(read_config()))
         if url.path == "/batches":
             items = []
             if os.path.isdir(INBOX):
@@ -71,8 +103,33 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"ok": True, "batches": items})
         self.send_json(404, {"ok": False, "error": "not found"})
 
+    def post_config(self, q):
+        if not CONFIG:
+            return self.send_json(503, {"ok": False, "error": "설정 파일 위치가 없습니다."})
+        updates = {}
+        scale = q.get("scale", [None])[0]
+        if scale is not None:
+            if not re.fullmatch(r"[1-3](\.[0-9]{1,2})?", scale) or float(scale) > 3:
+                return self.send_json(400, {"ok": False, "error": "배율은 1 ~ 3"})
+            updates["SCALE"] = scale
+        window = q.get("window", [None])[0]
+        if window is not None:
+            if window not in ("maximized", "fullscreen", "normal"):
+                return self.send_json(400, {"ok": False, "error": "창 모양 값이 잘못됨"})
+            updates["WINDOW"] = window
+        auto = q.get("autostart", [None])[0]
+        if auto is not None:
+            if auto not in ("on", "off"):
+                return self.send_json(400, {"ok": False, "error": "자동 실행 값은 on/off"})
+            updates["AUTOSTART"] = auto
+        conf = write_config(updates)
+        self.log_message("설정 변경 %s", updates)
+        self.send_json(200, config_json(conf))
+
     def do_POST(self):
         url = urlparse(self.path)
+        if url.path == "/config":
+            return self.post_config(parse_qs(url.query))
         if url.path != "/upload":
             return self.send_json(404, {"ok": False, "error": "not found"})
         q = parse_qs(url.query)

@@ -10,8 +10,10 @@
 #    bash carrot.sh download   설치 파일만 받기 (~/carrot/CarrotSetup.exe, 방법 B용)
 #    bash carrot.sh login      Claude 로그인 주소를 직접 받아 보여 주기 (앱 로그인 창이 안 뜰 때)
 #    bash carrot.sh shortcut   바탕화면/앱 메뉴에 '당근망가번역기' 아이콘 만들기
-#    bash carrot.sh inbox      '당근 보내기' 앱의 사진 받기만 켜기 (당근 실행 없이)
+#    bash carrot.sh inbox      '당근 for DroidDeck' 앱의 사진 받기만 켜기 (당근 실행 없이)
 #    bash carrot.sh stop       남아 있거나 멈춘(일시정지) 당근·Wine 프로그램을 모두 끄기
+#    bash carrot.sh mobile 1.5 maximized   화면 배율(1~3)·창 모양(maximized/fullscreen/normal) 설정, 'mobile off'로 끄기
+#    bash carrot.sh autostart on|off      DroidDeck을 켜면 당근 자동 실행 켜기/끄기
 #    bash carrot.sh url        Claude 로그인 주소 다시 보기
 #    bash carrot.sh log        마지막 로그 파일 끝부분 보기
 #
@@ -39,6 +41,7 @@ INBOX_DIR="$PFX/drive_c/CarrotInbox"           # 당근에서 보이는 경로: 
 INBOX_PID=""
 
 MODE="${1:-run}"
+CONF="$BASE/config"
 STEP=0
 
 # ---------------------------------------------------------------- 출력
@@ -121,6 +124,7 @@ DESK
   done
   command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$HOME/.local/share/applications" 2>/dev/null
   SHORTCUT_PATH="$desk/carrot-manga-translator.desktop"
+  apply_autostart
 }
 
 
@@ -138,10 +142,10 @@ start_inbox() {
   if inbox_running; then ok "사진 받은편지함이 이미 켜져 있습니다 (C:\\CarrotInbox)"; return 0; fi
   get_inbox_server || { warn "사진 받은편지함 프로그램을 받지 못했습니다. ('당근 보내기' 앱 연동 없이 계속)"; return 1; }
   mkdir -p "$INBOX_DIR"
-  CARROT_INBOX_WIN='C:\CarrotInbox' nohup python3 -I "$BIN/inbox_server.py" "$INBOX_DIR" "$INBOX_PORT" >>"$LOGDIR/inbox.log" 2>&1 &
+  CARROT_CONFIG="$CONF" CARROT_INBOX_WIN='C:\CarrotInbox' nohup python3 -I "$BIN/inbox_server.py" "$INBOX_DIR" "$INBOX_PORT" >>"$LOGDIR/inbox.log" 2>&1 &
   INBOX_PID=$!
   for i in 1 2 3 4 5; do inbox_running && break; sleep 1; done
-  if inbox_running; then ok "사진 받은편지함 켜짐: '당근 보내기' 앱에서 보낸 사진 → C:\\CarrotInbox"
+  if inbox_running; then ok "사진 받은편지함 켜짐: '당근 for DroidDeck' 앱에서 보낸 사진 → C:\\CarrotInbox"
   else warn "사진 받은편지함을 켜지 못했습니다 (로그: $LOGDIR/inbox.log)"; INBOX_PID=""; fi
 }
 stop_inbox() { [ -n "$INBOX_PID" ] && kill "$INBOX_PID" 2>/dev/null; INBOX_PID=""; }
@@ -167,6 +171,65 @@ kill_all_carrot() {
   return 0
 }
 
+
+# ---------------------------------------------------------------- 설정 (~/carrot/config)
+# SCALE=화면 배율(1.0~3.0), WINDOW=maximized|fullscreen|normal, AUTOSTART=on|off
+conf_get() { local v; v=$(grep -m1 "^$1=" "$CONF" 2>/dev/null | cut -d= -f2-); printf '%s' "${v:-$2}"; }
+conf_set() {
+  mkdir -p "$BASE"; touch "$CONF"
+  grep -v "^$1=" "$CONF" > "$CONF.tmp" 2>/dev/null; printf '%s=%s\n' "$1" "$2" >> "$CONF.tmp"; mv -f "$CONF.tmp" "$CONF"
+}
+load_config() {
+  SCALE=$(conf_get SCALE 1.5); WINDOW=$(conf_get WINDOW maximized); AUTOSTART=$(conf_get AUTOSTART on)
+  printf '%s' "$SCALE" | grep -Eq '^[1-3](\.[0-9]{1,2})?$' || SCALE=1.5
+  case "$WINDOW" in maximized|fullscreen|normal) ;; *) WINDOW=maximized ;; esac
+  case "$AUTOSTART" in on|off) ;; *) AUTOSTART=on ;; esac
+}
+load_config
+
+# DroidDeck(데스크톱)이 켜질 때 당근을 자동 실행하는 항목
+autostart_file() { printf '%s' "$HOME/.config/autostart/carrot-manga-translator.desktop"; }
+apply_autostart() {
+  local f; f=$(autostart_file)
+  if [ "$AUTOSTART" = on ] && [ -e "$HOME/.local/share/applications/carrot-manga-translator.desktop" ]; then
+    mkdir -p "$(dirname "$f")"
+    sed -e 's/^Name=.*/Name=당근망가번역기 (자동 실행)/' -e 's/^\(Exec=.*\)$/\1 autorun/' "$HOME/.local/share/applications/carrot-manga-translator.desktop" > "$f"
+    printf 'X-GNOME-Autostart-enabled=true\nX-KDE-autostart-after=panel\n' >> "$f"
+    chmod +x "$f"
+  else
+    rm -f "$f"
+  fi
+}
+
+# 당근 창을 화면에 꽉 차게 (wmctrl 사용, 없으면 설치 시도)
+fit_window_bg() {
+  [ "$WINDOW" = normal ] && return 0
+  if ! command -v wmctrl >/dev/null 2>&1; then
+    command -v apt-get >/dev/null 2>&1 && apt-get install -y wmctrl >/dev/null 2>&1
+  fi
+  command -v wmctrl >/dev/null 2>&1 || { warn "wmctrl이 없어 창 크기 자동 맞춤을 건너뜁니다."; return 0; }
+  (
+    found=0
+    for i in $(seq 1 120); do
+      ids=$(wmctrl -lx 2>/dev/null | awk 'tolower($3) ~ /carrotmangatranslator/ {print $1}')
+      if [ -n "$ids" ]; then
+        for id in $ids; do
+          if [ "$WINDOW" = fullscreen ]; then wmctrl -i -r "$id" -b add,fullscreen
+          else wmctrl -i -r "$id" -b add,maximized_vert,maximized_horz; fi
+        done
+        found=$((found+1)); [ "$found" -ge 4 ] && exit 0   # 창이 다시 작아지는 경우 대비 몇 번 반복
+      fi
+      sleep 3
+    done
+  ) >/dev/null 2>&1 &
+}
+
+# 자동 실행으로 켜진 경우: 설정에서 꺼져 있으면 바로 종료
+if [ "$MODE" = autorun ]; then
+  if [ "$AUTOSTART" != on ]; then apply_autostart; exit 0; fi
+  MODE=run
+fi
+
 case "$MODE" in
   url)
     if [ -s "$URLFILE" ]; then say "Claude 로그인 주소:"; say ""; cat "$URLFILE"; say ""
@@ -176,6 +239,27 @@ case "$MODE" in
     if [ -e "$LOGDIR/latest.log" ]; then
       say "== $(readlink "$LOGDIR/latest.log") (마지막 60줄) =="; tail -n 60 "$LOGDIR/latest.log"
     else say "아직 로그가 없습니다."; fi
+    exit 0 ;;
+  mobile)
+    a="${2:-}"; b="${3:-}"
+    if [ "$a" = off ]; then conf_set SCALE 1; conf_set WINDOW normal
+    else
+      if [ -n "$a" ]; then
+        printf '%s' "$a" | grep -Eq '^[1-3](\.[0-9]{1,2})?$' || { say "배율은 1 ~ 3 사이 숫자로 (예: 1.5)"; exit 1; }
+        conf_set SCALE "$a"
+      fi
+      if [ -n "$b" ]; then
+        case "$b" in maximized|fullscreen|normal) conf_set WINDOW "$b" ;; *) say "창 모양: maximized / fullscreen / normal"; exit 1 ;; esac
+      fi
+    fi
+    load_config
+    say "화면 설정: 배율 $SCALE, 창 $WINDOW  (당근을 다시 켜면 적용)"
+    say "  예) bash ~/carrot.sh mobile 1.75 fullscreen   /   bash ~/carrot.sh mobile off"
+    exit 0 ;;
+  autostart)
+    case "${2:-}" in on|off) conf_set AUTOSTART "$2"; load_config; apply_autostart ;; "") ;; *) say "on 또는 off"; exit 1 ;; esac
+    if [ -e "$(autostart_file)" ]; then say "자동 실행: 켜짐 (DroidDeck을 켜면 당근이 자동으로 실행됩니다)"
+    else say "자동 실행: 꺼짐  (켜기: bash ~/carrot.sh autostart on)"; fi
     exit 0 ;;
   shortcut)
     make_shortcut
@@ -193,7 +277,7 @@ case "$MODE" in
     if inbox_running; then say "이미 켜져 있습니다. ('당근 보내기' 앱에서 보내면 됩니다)"; exit 0; fi
     say "사진 받은편지함을 켭니다. 이 창을 닫으면 꺼집니다. (끄기: Ctrl+C)"
     say "받은 사진 위치: C:\CarrotInbox\<화 이름>   (리눅스: $INBOX_DIR)"
-    exec env CARROT_INBOX_WIN='C:\CarrotInbox' python3 -I "$BIN/inbox_server.py" "$INBOX_DIR" "$INBOX_PORT" ;;
+    exec env CARROT_CONFIG="$CONF" CARROT_INBOX_WIN='C:\CarrotInbox' python3 -I "$BIN/inbox_server.py" "$INBOX_DIR" "$INBOX_PORT" ;;
   stop)
     say "남은 당근·Wine 프로그램:"
     { list_stopped_carrot; list_wine_procs; } | sort -u | cut -c1-150 | sed 's/^/  /'
@@ -201,7 +285,7 @@ case "$MODE" in
     else say "  (없음) 정리할 것이 없습니다."; fi
     exit 0 ;;
   run|doctor|reinstall|debug|download|login) ;;
-  *) say "알 수 없는 명령: $MODE  (run / doctor / reinstall / debug / download / login / shortcut / inbox / stop / url / log)"; exit 1 ;;
+  *) say "알 수 없는 명령: $MODE  (run / doctor / reinstall / debug / download / login / shortcut / inbox / stop / mobile / autostart / url / log)"; exit 1 ;;
 esac
 
 # 이후 모든 출력은 화면 + 로그 파일에 동시에 기록
@@ -559,6 +643,9 @@ step "당근망가번역기 실행 (첫 실행은 1~3분 걸릴 수 있어요)"
 # 바탕화면 바로가기가 없으면 한 번 만들어 둠
 if [ ! -e "$HOME/.local/share/applications/carrot-manga-translator.desktop" ]; then
   make_shortcut >/dev/null 2>&1 && ok "바탕화면에 '당근망가번역기' 아이콘을 만들었습니다. 다음부터는 아이콘을 눌러 실행하세요."
+  [ -e "$(autostart_file)" ] && ok "DroidDeck을 켜면 당근이 자동으로 실행됩니다. (끄기: bash ~/carrot.sh autostart off)"
+else
+  apply_autostart
 fi
 # =====================================================================
 # Electron(크롬 기반) 앱을 Wine/Proton에서 띄우기 위한 옵션
@@ -566,6 +653,9 @@ fi
 #  --disable-gpu ...           폰에는 Windows용 GPU 가속 없음 → 소프트웨어 그리기
 #  --carrot-renderer-recovery  앱 자체의 '하드웨어 가속 끄기' 복구 모드
 APP_ARGS=(--no-sandbox --disable-gpu --disable-gpu-compositing --disable-gpu-sandbox --carrot-renderer-recovery)
+# 폰 화면용: 글자·버튼 확대 (당근의 좁은 화면용 배치도 함께 적용됨)
+[ "$SCALE" != 1 ] && [ "$SCALE" != 1.0 ] && APP_ARGS+=("--force-device-scale-factor=$SCALE")
+info "화면: 배율 $SCALE, 창 $WINDOW  (바꾸기: bash ~/carrot.sh mobile 1.75 fullscreen, '당근 for DroidDeck' 앱의 화면 설정)"
 info "실행 파일: $APP_EXE"
 info "옵션: ${APP_ARGS[*]}"
 say ""
@@ -574,7 +664,24 @@ say "   ▶ 앱을 닫으면 이 터미널도 원래대로 돌아옵니다."
 say "   ▶ Claude 로그인 시 주소가 이 터미널에 표시됩니다."
 say ""
 start_inbox
-info "원고 넣기: '당근 보내기' 앱으로 보낸 뒤, 당근에서 '새 원본 추가' → C:\\CarrotInbox 안의 폴더 선택"
+info "원고 넣기: '당근 for DroidDeck' 앱 → 원고 보내기 후, 당근에서 '새 원본 추가' → C:\\CarrotInbox 안의 폴더 선택"
+# 당근의 '새 원본 추가' 파일 창이 처음부터 C:\CarrotInbox(당근 보내기 앱으로 받은 사진)에서 열리게
+DATA_DIR="$APP_DIR/data"
+python3 -I - "$DATA_DIR/recent-dialog-paths.json" <<'PY' 2>/dev/null && info "'새 원본 추가' 파일 창이 C:\\CarrotInbox 에서 열리도록 설정했습니다."
+import json, os, sys
+p = sys.argv[1]
+try:
+    d = json.load(open(p, encoding="utf-8"))
+    if not isinstance(d, dict): d = {}
+except Exception:
+    d = {}
+for k in ("imageImport", "imageFolderImport", "archiveImport", "pdfImport", "archiveFolderImport"):
+    d[k] = "C:\\CarrotInbox"
+os.makedirs(os.path.dirname(p), exist_ok=True)
+open(p, "w", encoding="utf-8").write(json.dumps(d, indent=2, ensure_ascii=False) + "\n")
+PY
+mkdir -p "$INBOX_DIR"
+fit_window_bg
 START=$(date +%s)
 proton_run "$APP_EXE" "${APP_ARGS[@]}"
 rc=$?
