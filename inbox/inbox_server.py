@@ -22,7 +22,7 @@ import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-VERSION = 16
+VERSION = 17
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 INBOX = os.path.abspath(ARGS[0] if ARGS else "./CarrotInbox")
 PORT = int(ARGS[1]) if len(ARGS) > 1 else 38517
@@ -860,6 +860,18 @@ REMOTE_JS = r"""
           bubbleLayout: ui.bubbleLayoutWorkflowDefault ?? false, naturalLayout: ui.naturalTextLayoutDefault ?? false,
           erasureEngine: ui.codexErasureDefault ? 'codex' : 'local' };
       }
+      const o = (settings && settings.ocr) || {};
+      if (fast && o.pipeline === 'hunyuan' && !(o.hunyuan && o.hunyuan.model === 'q4')) {
+        // 폰 메모리 아끼기: Hunyuan 글자 읽기 모델을 가벼운 q4로 (약 0.7GB 덜 씀, 처음 한 번 350MB 받음)
+        try {
+          const ns = JSON.parse(JSON.stringify(settings));
+          ns.ocr.hunyuan = Object.assign({ device: 'auto' }, o.hunyuan || {}, { model: 'q4' });
+          await api.saveSettings(ns);
+          st.saved = '글자 읽기 모델을 가벼운 q4로 바꿈';
+        } catch (e) { st.saved = '모델 바꾸기 실패: ' + String((e && e.message) || e).slice(0, 120); }
+      }
+      st.cfg = '번역 ' + (settings.modelProvider || 'gemma') + ' / 글자 읽기 ' + (o.pipeline || 'paddle-legacy')
+        + (o.pipeline === 'hunyuan' ? ' (' + ((o.hunyuan && o.hunyuan.model) || 'auto') + (st.saved && st.saved.includes('q4로') ? '→q4' : '') + ')' : '');
       if (fast) {
         // 폰 빠른 모드: 검수·배치 다듬기 같은 추가 단계 빼고, 앞뒤 문맥은 핵심만
         plan = Object.assign({}, plan, {
@@ -867,6 +879,7 @@ REMOTE_JS = r"""
           cumulativeDetail: 'essential',
         });
       }
+      st.cfg += ' / 지우기 ' + (plan.erasureEngine || 'local') + ' / 단계 ' + plan.stages.join(',');
       st.state = 'translate';
       // 폰은 메모리가 적어서 4쪽씩 나눠서 (중간에 꺼져도 끝난 쪽은 남음)
       const CHUNK = 4;
@@ -904,7 +917,7 @@ PROGRESS_JS = r"""
     const cur = pages.filter((p) => (st.cur || []).includes(p.pageId));
     const done = (st.doneBase || 0) + cur.filter((p) => p.phase === 'completed').length;
     const working = cur.filter((p) => p.phase === 'processing').length;
-    out[id] = { state: st.state, total: st.total, done: st.state === 'done' ? st.total : Math.min(done, st.total), working, error: st.error };
+    out[id] = { state: st.state, total: st.total, done: st.state === 'done' ? st.total : Math.min(done, st.total), working, error: st.error, cfg: st.cfg || '', saved: st.saved || '' };
   }
   return out;
 })(%s)
@@ -974,7 +987,7 @@ def remote_refresh():
             if r is None:          # 당근이 다시 켜져서 기록이 사라짐
                 j["state"], j["error"] = "failed", "당근이 다시 켜져서 번역이 멈췄어요. 다시 보내 주세요."
             else:
-                j.update({k: r.get(k) for k in ("state", "done", "total", "error", "working")})
+                j.update({k: r.get(k) for k in ("state", "done", "total", "error", "working", "cfg", "saved")})
 
 
 def remote_status():
@@ -1065,6 +1078,31 @@ def _carrot_rss_mb():
     return total
 
 
+def _top_procs(n=6):
+    """메모리를 많이 쓰는 프로그램 (리눅스·윈도우 쪽 전부)"""
+    out = []
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        try:
+            with open("/proc/%s/status" % d) as f:
+                rss = 0
+                for line in f:
+                    if line.startswith("VmRSS:"):
+                        rss = int(line.split()[1]) // 1024
+            if rss < 50:
+                continue
+            with open("/proc/%s/cmdline" % d, "rb") as f:
+                cmd = f.read().split(b"\0")
+            name = cmd[0].decode("utf-8", "replace").replace("\\", "/").split(" --")[0].rsplit("/", 1)[-1] or "?"
+            typ = next((c.decode("utf-8", "replace")[7:] for c in cmd if c.startswith(b"--type=")), "")
+            out.append((rss, name[:40] + (" [" + typ[:20] + "]" if typ else "")))
+        except Exception:
+            pass
+    out.sort(reverse=True)
+    return out[:n]
+
+
 def write_diag():
     """폰 저장소에 상태 기록 (당근이나 DroidDeck이 꺼져도 남아서 폰 앱이 보여 줌)"""
     if not DECK_DIR or not os.path.isdir(DECK_DIR):
@@ -1076,6 +1114,12 @@ def write_diag():
     with remote_lock:
         for j in sorted(remote_jobs.values(), key=lambda j: -j["at"])[:3]:
             lines.append("작업 %s: %s %s/%s %s" % (j["title"], j["state"], j.get("done"), j.get("total"), (j.get("error") or "")[:120]))
+            if j.get("cfg"):
+                lines.append("  설정: " + j["cfg"] + ((" / " + j["saved"]) if j.get("saved") else ""))
+    try:
+        lines.append("메모리 많이 쓰는 것: " + ", ".join("%s %dMB" % (nm, r) for r, nm in _top_procs()))
+    except Exception:
+        pass
     logs = os.path.join(DATA, "logs") if DATA else ""
     try:
         files = [os.path.join(logs, n) for n in os.listdir(logs)] if logs and os.path.isdir(logs) else []
@@ -1083,8 +1127,8 @@ def write_diag():
         if files:
             newest = max(files, key=os.path.getmtime)
             with open(newest, "rb") as f:
-                f.seek(max(0, os.path.getsize(newest) - 6000))
-                tail = f.read().decode("utf-8", "replace").splitlines()[-25:]
+                f.seek(max(0, os.path.getsize(newest) - 60000))
+                tail = [t for t in f.read().decode("utf-8", "replace").splitlines() if "[DEBUG]" not in t and "Slow renderer frame" not in t][-15:]
             lines.append("--- 당근 기록 (%s) ---" % os.path.basename(newest))
             lines += [t[:220] for t in tail]
     except Exception as e:
