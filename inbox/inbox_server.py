@@ -22,7 +22,7 @@ import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-VERSION = 22
+VERSION = 23
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 INBOX = os.path.abspath(ARGS[0] if ARGS else "./CarrotInbox")
 PORT = int(ARGS[1]) if len(ARGS) > 1 else 38517
@@ -922,8 +922,8 @@ REMOTE_JS = r"""
         if (left.length) selection.push({ chapterId: o.chapterId, pageIds: left });
       }
       st.state = 'translate';
-      // 폰은 메모리가 적어서 4쪽씩 나눠서 (중간에 꺼져도 끝난 쪽은 남음)
-      const CHUNK = 4;
+      // 폰은 느리고 메모리가 적어서 한 쪽씩 (끝난 쪽은 바로 남음)
+      const CHUNK = 1;   // 한 쪽씩: 다 된 쪽이 바로 갤러리로, 튕겨도 덜 날아감
       const issues = [];
       let bad = 0;
       for (const sel of selection) {
@@ -1129,7 +1129,43 @@ def remote_refresh():
                 j.update({k: r.get(k) for k in ("state", "done", "total", "error", "working", "cfg", "saved")})
                 if r.get("chapterIds"):
                     j["chapterIds"], j["workId"] = r.get("chapterIds"), r.get("workId")
+                if j["state"] == "translate":
+                    if not j.get("page_started") or j.get("done") != j.get("_done_seen"):
+                        if j.get("page_started") and (j.get("done") or 0) > (j.get("_done_seen") or 0):
+                            per = (time.time() - j["page_started"]) / ((j.get("done") or 0) - (j.get("_done_seen") or 0))
+                            j["avg_secs"] = int(per if not j.get("avg_secs") else (j["avg_secs"] * 0.6 + per * 0.4))
+                        j["page_started"], j["_done_seen"] = time.time(), j.get("done")
+                    j["step"] = carrot_step(j["title"])
+                    j["page_secs"] = int(time.time() - j["page_started"])
     save_jobs_state()
+
+
+_PROGRESS_RE = None
+
+
+def carrot_step(title):
+    """당근 기록에서 이 원고의 지금 단계 (예: '블록 검출 · p002.webp')"""
+    global _PROGRESS_RE
+    import re
+    if _PROGRESS_RE is None:
+        _PROGRESS_RE = re.compile(r'"progressText":"([^"]*)"')
+    logs = os.path.join(DATA, "logs") if DATA else ""
+    try:
+        files = [os.path.join(logs, n) for n in os.listdir(logs)]
+        files = [f for f in files if os.path.isfile(f)]
+        if not files:
+            return ""
+        newest = max(files, key=os.path.getmtime)
+        with open(newest, "rb") as f:
+            f.seek(max(0, os.path.getsize(newest) - 40000))
+            text = f.read().decode("utf-8", "replace")
+    except Exception:
+        return ""
+    found = [m.group(1) for m in _PROGRESS_RE.finditer(text) if m.group(1).startswith(title)]
+    if not found:
+        return ""
+    step = found[-1][len(title):].lstrip(" ·")
+    return step[:60]
 
 
 def remote_status():

@@ -152,7 +152,8 @@ public class WatchService extends Service {
                     lastLiveTitle = cur.optString("title");
                     String st = cur.optString("state");
                     String text = "translate".equals(st)
-                            ? "번역 중 " + cur.optInt("done") + "/" + cur.optInt("total") + "쪽" + (cur.optInt("working") > 0 ? " · 지금 " + cur.optInt("working") + "쪽 작업 중" : "")
+                            ? "번역 중 " + cur.optInt("done") + "/" + cur.optInt("total") + "쪽" + (cur.optString("step").isEmpty() ? "" : " · " + cur.optString("step"))
+                              + (cur.optInt("avg_secs") > 0 ? " · 남은 시간 약 " + (cur.optInt("avg_secs") * Math.max(0, cur.optInt("total") - cur.optInt("done")) / 60) + "분" : "")
                             : "import".equals(st) ? "원고 가져오는 중" : "차례 기다리는 중";
                     if (liveCount > 1) text += " (뒤에 " + (liveCount - 1) + "개 더)";
                     post(ID_RUN, build(CH_RUN, "🥕 " + lastLiveTitle, text + "\nDroidDeck은 꺼지지 않게 두세요. 게임·유튜브는 해도 돼요.", null, true));

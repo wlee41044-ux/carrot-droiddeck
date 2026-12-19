@@ -1524,7 +1524,18 @@ public class MainActivity extends Activity {
         switch (st) {
             case "queued": return "⏳ 대기 중 (당근이 켜지거나 앞 번역이 끝나면 시작)";
             case "import": return "📥 가져오는 중";
-            case "translate": return "✍ 번역 중 " + (total > 0 ? done + "/" + total : "") + (j.optInt("working") > 0 ? " · 지금 " + j.optInt("working") + "쪽 작업 중" : "") + "\n(폰에서는 한 쪽에 몇 분 걸려요. 끄지 말고 기다려 주세요)";
+            case "translate": {
+                StringBuilder t = new StringBuilder("✍ 번역 중 " + (total > 0 ? done + "/" + total + "쪽" : ""));
+                if (!j.optString("step").isEmpty()) t.append("\n지금: ").append(j.optString("step"));
+                int ps = j.optInt("page_secs");
+                if (ps > 0) t.append(" (").append(ps / 60).append("분 ").append(ps % 60).append("초째)");
+                int avg = j.optInt("avg_secs");
+                if (avg > 0 && total > done) {
+                    int left = avg * (total - done) / 60;
+                    t.append("\n한 쪽에 약 ").append(Math.max(1, avg / 60)).append("분 · 남은 시간 약 ").append(left >= 60 ? (left / 60) + "시간 " + (left % 60) + "분" : left + "분");
+                } else t.append("\n(폰에서는 첫 쪽이 나오기까지 10분 넘게 걸릴 수 있어요)");
+                return t.toString();
+            }
             case "done": return "✔ 완성! 갤러리에 들어가요";
             case "partial": return "△ 일부만 완성 " + done + "/" + total;
             case "cancelled": return "■ 취소됨";
