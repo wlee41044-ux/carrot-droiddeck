@@ -21,7 +21,7 @@ import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-VERSION = 4
+VERSION = 5
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 INBOX = os.path.abspath(ARGS[0] if ARGS else "./CarrotInbox")
 PORT = int(ARGS[1]) if len(ARGS) > 1 else 38517
@@ -30,6 +30,7 @@ DATA = os.environ.get("CARROT_DATA", "")          # 당근 데이터 폴더 (set
 APP_EXE = os.environ.get("CARROT_APP_EXE", "")    # 설치 확인용 (리눅스 경로)
 PENDING = os.environ.get("CARROT_PENDING", "")    # 당근이 켜져 있을 때 미뤄 둔 설정 변경
 LOGDIR = os.environ.get("CARROT_LOGDIR", "")      # carrot.sh 로그 폴더 (진행 단계 표시용)
+DECK_DIR = os.environ.get("CARROT_DECK_DIR", "")  # DroidDeck '게임'용 사본 위치 (carrot.sh deck)
 INBOX_WIN = os.environ.get("CARROT_INBOX_WIN", "C:\\CarrotInbox")
 CONFIG = os.environ.get("CARROT_CONFIG", "")   # carrot.sh 설정 파일 (~/carrot/config)
 MAX_BYTES = 80 * 1024 * 1024
@@ -88,7 +89,7 @@ _last_launch = [0.0]
 _exe_seen_since = [0.0]
 _renderer_seen_since = [0.0]
 _win_cache = [0.0, False]
-SCRIPT_SKIP_MODES = {"stop", "inbox", "helper", "log", "url", "mobile", "autostart", "shortcut", "doctor", "download"}
+SCRIPT_SKIP_MODES = {"stop", "inbox", "helper", "deck", "log", "url", "mobile", "autostart", "shortcut", "doctor", "download"}
 
 
 def scan_processes():
@@ -188,6 +189,33 @@ def progress_text():
         elif line.strip().startswith(("✔", "⚠", "·", "✘", "이유:")):
             last = line.strip()
     return (step + ("\n" + last if last else "")).strip()[:300]
+
+
+def deck_ready():
+    return bool(DECK_DIR) and os.path.isfile(os.path.join(DECK_DIR, "CarrotMangaTranslator.exe"))
+
+
+def deck_status():
+    st, log = "", ""
+    if LOGDIR:
+        try:
+            st = open(os.path.join(LOGDIR, "deck.status"), encoding="utf-8").read().strip()
+        except OSError:
+            pass
+        try:
+            log = open(os.path.join(LOGDIR, "deck.log"), encoding="utf-8", errors="replace").read()[-3000:]
+        except OSError:
+            pass
+    return {"ok": True, "status": st or "none", "log": log, "ready": deck_ready()}
+
+
+def start_deck():
+    if not SCRIPT or not os.path.isfile(SCRIPT) or not LOGDIR:
+        return False
+    out = open(os.path.join(LOGDIR, "deck.log"), "w", encoding="utf-8")
+    subprocess.Popen(["bash", SCRIPT, "deck"], cwd=os.path.expanduser("~"), stdin=subprocess.DEVNULL,
+                     stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+    return True
 
 
 def installed():
@@ -408,10 +436,12 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         if url.path == "/ping":
             return self.send_json(200, {"ok": True, "app": "carrot-droiddeck-inbox", "version": VERSION, "inbox": INBOX_WIN,
-                                        "carrot": carrot_state(), "installed": installed(), "progress": progress_text(),
+                                        "carrot": carrot_state(), "installed": installed(), "progress": progress_text(), "deck": deck_ready(),
                                         "canLaunch": bool(SCRIPT) and os.path.isfile(SCRIPT)})
         if url.path == "/settings":
             return self.send_json(200, settings_json())
+        if url.path == "/deck":
+            return self.send_json(200, deck_status())
         if url.path == "/config":
             if not CONFIG:
                 return self.send_json(503, {"ok": False, "error": "설정 파일 위치가 없습니다."})
@@ -491,6 +521,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.post_config(parse_qs(url.query))
         if url.path == "/settings":
             return self.post_settings()
+        if url.path == "/deck":
+            if not start_deck():
+                return self.send_json(503, {"ok": False, "error": "carrot.sh 를 찾지 못했습니다."})
+            self.log_message("DroidDeck 게임용 사본 준비 시작")
+            return self.send_json(200, {"ok": True, "status": "running"})
         if url.path == "/launch":
             started, state = launch_carrot()
             if state == "no-script":

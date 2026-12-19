@@ -12,6 +12,7 @@
 #    bash carrot.sh shortcut   바탕화면/앱 메뉴에 '당근망가번역기' 아이콘 만들기
 #    bash carrot.sh inbox      '당근 for DroidDeck' 앱 도우미를 이 창에서 켜기 (끄기: Ctrl+C)
 #    bash carrot.sh helper     앱 도우미를 백그라운드로 켜기 (DroidDeck 시작 때 자동으로 실행됨)
+#    bash carrot.sh deck       DroidDeck '게임'으로 바로 실행할 수 있게 폰 저장소에 사본 만들기
 #    bash carrot.sh stop       남아 있거나 멈춘(일시정지) 당근·Wine 프로그램을 모두 끄기
 #    bash carrot.sh mobile 1 maximized     화면 배율(1~3)·창 모양(maximized/fullscreen/normal) 설정, 'mobile off'로 끄기
 #    bash carrot.sh autostart on|off      DroidDeck을 켜면 당근 자동 실행 켜기/끄기
@@ -39,7 +40,16 @@ URLFILE="$BASE/login-url.txt"
 SELF_REPO="wlee41044-ux/carrot-droiddeck"     # 이 스크립트가 있는 저장소
 INBOX_PORT=38517
 INBOX_DIR="$PFX/drive_c/CarrotInbox"           # 당근에서 보이는 경로: C:\CarrotInbox
+INBOX_WIN='C:\CarrotInbox'
 INBOX_PID=""
+# DroidDeck '게임'으로 바로 실행하는 사본 (bash carrot.sh deck): 폰 저장소 Download/CarrotMangaTranslator
+DECK_DIR="$HOME/Storage/Download/CarrotMangaTranslator"
+winpath() { printf 'Z:%s' "$1" | tr '/' '\\'; }   # 리눅스 경로 → Wine Z: 경로 (어느 Windows 환경에서나 같은 폴더)
+if [ -f "$DECK_DIR/$APP_EXE_NAME" ]; then
+  # 사본이 있으면 원고 받는 곳을 하나로: 폰 저장소 Download/CarrotMangaTranslator/Inbox
+  INBOX_DIR="$DECK_DIR/Inbox"
+  INBOX_WIN=$(winpath "$INBOX_DIR")
+fi
 SELF_PATH=$(readlink -f "$0" 2>/dev/null || echo "$HOME/carrot.sh")
 PENDING_SETTINGS="$BASE/pending-settings.json"  # 폰 앱에서 바꾼 당근 설정 (당근을 켤 때 적용)
 
@@ -136,10 +146,11 @@ DESK
 inbox_running() { curl -fsS -m 2 "http://127.0.0.1:$INBOX_PORT/ping" 2>/dev/null | grep -q carrot-droiddeck-inbox; }
 inbox_version() { curl -fsS -m 2 "http://127.0.0.1:$INBOX_PORT/ping" 2>/dev/null | sed -n 's/.*"version": *\([0-9]*\).*/\1/p'; }
 inbox_env() {  # 도우미(inbox_server.py)에 넘기는 값
-  env CARROT_CONFIG="$CONF" CARROT_INBOX_WIN='C:\CarrotInbox' CARROT_SCRIPT="$SELF_PATH" \
-      CARROT_DATA="$APP_DIR/data" CARROT_APP_EXE="$APP_EXE" CARROT_PENDING="$PENDING_SETTINGS" CARROT_LOGDIR="$LOGDIR" "$@"
+  env CARROT_CONFIG="$CONF" CARROT_INBOX_WIN="$INBOX_WIN" CARROT_SCRIPT="$SELF_PATH" \
+      CARROT_DATA="$APP_DIR/data" CARROT_APP_EXE="$APP_EXE" CARROT_PENDING="$PENDING_SETTINGS" CARROT_LOGDIR="$LOGDIR" \
+      CARROT_DECK_DIR="$DECK_DIR" "$@"
 }
-HELPER_VERSION=4
+HELPER_VERSION=5
 # 이 스크립트 자동 업데이트: 새 파일로 바꿔치기(mv)만 하므로 지금 실행 중인 것은 그대로, 다음 실행부터 새 버전
 self_update() {
   local tmp="$SELF_PATH.new"
@@ -203,6 +214,38 @@ kill_all_carrot() {
   return 0
 }
 
+
+# ---------------------------------------------------------------- DroidDeck 게임으로 바로 실행
+# DroidDeck은 '게임 추가'로 고른 .exe를 자체 Proton으로 데스크톱 없이 실행하고, droiddeck://game/<번호> 링크로 바깥 앱에서도 켤 수 있음.
+# DroidDeck의 exe 선택 창은 폰 저장소만 보여 주므로, 앱 프로그램만 폰 저장소에 복사하고 데이터는 리눅스 안 그대로 Z: 경로로 가리킴.
+DECK_OPTIONS="--no-sandbox --disable-gpu --disable-gpu-compositing --disable-gpu-sandbox --carrot-renderer-recovery"
+deck_stamp() { stat -c '%s.%Y' "$APP_DIR/$APP_EXE_NAME" "$APP_DIR/resources/app.asar" 2>/dev/null | tr '\n' ' '; }
+deck_sync() {  # 반환: 0 성공, 1 실패(이유 출력)
+  [ -f "$APP_EXE" ] || { say "당근이 아직 설치되지 않았습니다. 먼저 bash ~/carrot.sh 로 설치하세요."; return 1; }
+  if [ ! -d "$HOME/Storage/Download" ] || ! touch "$HOME/Storage/Download/.carrot-write-test" 2>/dev/null; then
+    say "폰 저장소(~/Storage)가 보이지 않거나 쓸 수 없습니다."
+    say "  ① DroidDeck 설정 → 저장소 → 'Linux에서 휴대폰 저장소' 켜기"
+    say "  ② 안드로이드 설정 → 애플리케이션 → DroidDeck → 권한 → 파일 및 미디어 → '모든 파일 관리 허용'"
+    say "  ③ DroidDeck 데스크톱을 닫았다가 다시 열고, 이 명령을 다시 실행"
+    return 1
+  fi
+  rm -f "$HOME/Storage/Download/.carrot-write-test"
+  mkdir -p "$DECK_DIR/Inbox" || return 1
+  if [ "$(cat "$DECK_DIR/.carrot-sync" 2>/dev/null)" != "$(deck_stamp)" ]; then
+    say "당근 프로그램을 폰 저장소로 복사합니다 (처음엔 몇 분 걸려요)…"
+    local item
+    for item in "$APP_DIR"/* "$APP_DIR"/.[!.]*; do
+      [ -e "$item" ] || continue
+      case "$(basename "$item")" in data|data-root.txt) continue ;; esac
+      cp -rf "$item" "$DECK_DIR/" 2>/dev/null || { say "복사 실패: $item (저장 공간을 확인하세요)"; return 1; }
+    done
+    deck_stamp > "$DECK_DIR/.carrot-sync"
+  fi
+  # 데이터는 리눅스 안의 원래 폴더를 그대로 사용 (작품·모델·설정 공유)
+  printf '%s' "$(winpath "$APP_DIR/data")" > "$DECK_DIR/data-root.txt"
+  printf '%s\n' "$DECK_OPTIONS" > "$DECK_DIR/실행옵션.txt"
+  return 0
+}
 
 # ---------------------------------------------------------------- 설정 (~/carrot/config)
 # SCALE=화면 배율(1.0~3.0), WINDOW=maximized|fullscreen|normal, AUTOSTART=on|off
@@ -337,16 +380,36 @@ case "$MODE" in
     if inbox_running; then say "이미 켜져 있습니다. ('당근 for DroidDeck' 앱에서 쓰면 됩니다)"; exit 0; fi
     say "앱 도우미를 켭니다. 이 창을 닫으면 꺼집니다. (끄기: Ctrl+C, 백그라운드로 켜기: bash ~/carrot.sh helper)"
     say "받은 사진 위치: C:\CarrotInbox\<화 이름>   (리눅스: $INBOX_DIR)"
-    exec env CARROT_CONFIG="$CONF" CARROT_INBOX_WIN='C:\CarrotInbox' CARROT_SCRIPT="$SELF_PATH" CARROT_DATA="$APP_DIR/data" \
-      CARROT_APP_EXE="$APP_EXE" CARROT_PENDING="$PENDING_SETTINGS" CARROT_LOGDIR="$LOGDIR" python3 -I "$BIN/inbox_server.py" "$INBOX_DIR" "$INBOX_PORT" ;;
+    exec env CARROT_CONFIG="$CONF" CARROT_INBOX_WIN="$INBOX_WIN" CARROT_SCRIPT="$SELF_PATH" CARROT_DATA="$APP_DIR/data" \
+      CARROT_APP_EXE="$APP_EXE" CARROT_PENDING="$PENDING_SETTINGS" CARROT_LOGDIR="$LOGDIR" CARROT_DECK_DIR="$DECK_DIR" python3 -I "$BIN/inbox_server.py" "$INBOX_DIR" "$INBOX_PORT" ;;
   stop)
     say "남은 당근·Wine 프로그램:"
     { list_stopped_carrot; list_wine_procs; } | sort -u | cut -c1-150 | sed 's/^/  /'
     if kill_all_carrot; then say "모두 껐습니다. 이제 'bash ~/carrot.sh' 로 다시 실행하세요."
     else say "  (없음) 정리할 것이 없습니다."; fi
     exit 0 ;;
+  deck)
+    echo running > "$LOGDIR/deck.status"
+    if deck_sync; then
+      INBOX_DIR="$DECK_DIR/Inbox"; INBOX_WIN=$(winpath "$INBOX_DIR")
+      pkill -f 'inbox_server\.py' 2>/dev/null; sleep 1; start_inbox >/dev/null 2>&1   # 도우미도 새 원고 폴더로
+      say ""
+      say "준비 완료: 폰 저장소 Download/CarrotMangaTranslator"
+      say ""
+      say "이제 DroidDeck에서 (한 번만):"
+      say "  1) 게임 화면 → '게임 추가' → 내부 저장소 → Download → CarrotMangaTranslator → CarrotMangaTranslator.exe"
+      say "  2) 추가된 당근을 길게 눌러 편집 → '실행 옵션'에 아래 줄을 붙여넣기"
+      say "     $DECK_OPTIONS"
+      say "  3) 당근 게임 메뉴 → '실행 링크 복사' → 당근만화번역기 앱 → 설정 → DroidDeck 게임으로 바로 실행 → 링크 붙여넣기"
+      say ""
+      say "원고 폴더(당근에서 보이는 위치): $INBOX_WIN"
+      echo ok > "$LOGDIR/deck.status"
+      exit 0
+    fi
+    echo fail > "$LOGDIR/deck.status"
+    exit 1 ;;
   run|doctor|reinstall|debug|download|login) ;;
-  *) say "알 수 없는 명령: $MODE  (run / doctor / reinstall / debug / download / login / shortcut / inbox / helper / stop / mobile / autostart / url / log)"; exit 1 ;;
+  *) say "알 수 없는 명령: $MODE  (run / doctor / reinstall / debug / download / login / shortcut / inbox / helper / deck / stop / mobile / autostart / url / log)"; exit 1 ;;
 esac
 
 # 이후 모든 출력은 화면 + 로그 파일에 동시에 기록
@@ -729,10 +792,11 @@ say "   ▶ Claude 로그인 시 주소가 이 터미널에 표시됩니다."
 say ""
 start_inbox
 apply_pending_settings
-info "원고 넣기: '당근 for DroidDeck' 앱 → 원고 보내기 후, 당근에서 '새 원본 추가' → C:\\CarrotInbox 안의 폴더 선택"
+[ -f "$DECK_DIR/$APP_EXE_NAME" ] && deck_sync >/dev/null 2>&1 && info "DroidDeck 게임용 사본도 최신으로 맞췄습니다."
+info "원고 넣기: 당근만화번역기 앱 → 원고 보내기 후, 당근에서 '새 원본 추가' → $INBOX_WIN 안의 폴더 선택"
 # 당근의 '새 원본 추가' 파일 창이 처음부터 C:\CarrotInbox(당근 보내기 앱으로 받은 사진)에서 열리게
 DATA_DIR="$APP_DIR/data"
-python3 -I - "$DATA_DIR/recent-dialog-paths.json" <<'PY' 2>/dev/null && info "'새 원본 추가' 파일 창이 C:\\CarrotInbox 에서 열리도록 설정했습니다."
+CARROT_INBOX_WIN="$INBOX_WIN" python3 -I - "$DATA_DIR/recent-dialog-paths.json" <<'PY' 2>/dev/null && info "'새 원본 추가' 파일 창이 $INBOX_WIN 에서 열리도록 설정했습니다."
 import json, os, sys
 p = sys.argv[1]
 try:
@@ -741,7 +805,7 @@ try:
 except Exception:
     d = {}
 for k in ("imageImport", "imageFolderImport", "archiveImport", "pdfImport", "archiveFolderImport"):
-    d[k] = "C:\\CarrotInbox"
+    d[k] = os.environ.get("CARROT_INBOX_WIN", "C:\\CarrotInbox")
 os.makedirs(os.path.dirname(p), exist_ok=True)
 open(p, "w", encoding="utf-8").write(json.dumps(d, indent=2, ensure_ascii=False) + "\n")
 PY
