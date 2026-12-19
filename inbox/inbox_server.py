@@ -22,7 +22,7 @@ import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-VERSION = 20
+VERSION = 21
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 INBOX = os.path.abspath(ARGS[0] if ARGS else "./CarrotInbox")
 PORT = int(ARGS[1]) if len(ARGS) > 1 else 38517
@@ -1284,9 +1284,55 @@ def write_diag():
         pass
 
 
+mem_low = {"avail": None, "rss": 0}
+
+
+def mem_sample():
+    """4초마다 메모리 재기: 기록 사이에 잠깐 치솟은 것도 남게 (가장 적게 남았을 때·당근이 가장 많이 쓸 때)"""
+    a = _meminfo().get("MemAvailable")
+    r = _carrot_rss_mb()
+    if a is not None and (mem_low["avail"] is None or a < mem_low["avail"]):
+        mem_low["avail"] = a
+    mem_low["rss"] = max(mem_low["rss"], r)
+
+
+def append_memlog():
+    """폰 저장소에 메모리 흐름 한 줄씩 (꺼지기 직전까지 어떻게 변했는지 보려고, 최근 120줄만)"""
+    if not DECK_DIR or not os.path.isdir(DECK_DIR):
+        return
+    with remote_lock:
+        live = [j for j in remote_jobs.values() if j["state"] in ("queued", "import", "translate")]
+        what = ("%s %s/%s 작업%s" % (live[0]["state"], live[0].get("done"), live[0].get("total"), live[0].get("working") or 0)) if live else "쉬는 중"
+    line = "%s 최저남음 %sMB 당근최대 %sMB %s" % (time.strftime("%H:%M:%S"), mem_low["avail"], mem_low["rss"], what)
+    mem_low["avail"], mem_low["rss"] = None, 0
+    p = os.path.join(DECK_DIR, ".carrot-memlog.txt")
+    try:
+        try:
+            with open(p, encoding="utf-8") as f:
+                old = f.read().splitlines()[-119:]
+        except Exception:
+            old = []
+        with open(p + ".tmp", "w", encoding="utf-8") as f:
+            f.write("\n".join(old + [line]) + "\n")
+        os.replace(p + ".tmp", p)
+    except Exception:
+        pass
+
+
 def results_watch():
     last_diag = 0.0
+    last_mem = 0.0
     while True:
+        try:
+            mem_sample()
+        except Exception:
+            pass
+        if time.time() - last_mem > 10:
+            last_mem = time.time()
+            try:
+                append_memlog()
+            except Exception:
+                pass
         try:
             mirror_results()
             remote_refresh()

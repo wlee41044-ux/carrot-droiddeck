@@ -150,8 +150,8 @@ inbox_env() {  # 도우미(inbox_server.py)에 넘기는 값
       CARROT_DATA="$APP_DIR/data" CARROT_APP_EXE="$APP_EXE" CARROT_PENDING="$PENDING_SETTINGS" CARROT_LOGDIR="$LOGDIR" \
       CARROT_DECK_DIR="$DECK_DIR" CARROT_SESSION="${CARROT_SESSION:-desktop}" CARROT_LOGIN_FILE="$URLFILE" "$@"
 }
-HELPER_VERSION=20
-SCRIPT_VERSION=21   # carrot.sh 를 바꾸면 올림 (폰 앱 → 실행기가 이 번호로 리눅스 쪽 carrot.sh 를 바꿔 끼움)
+HELPER_VERSION=21
+SCRIPT_VERSION=22   # carrot.sh 를 바꾸면 올림 (폰 앱 → 실행기가 이 번호로 리눅스 쪽 carrot.sh 를 바꿔 끼움)
 # 이 스크립트 자동 업데이트: 새 파일로 바꿔치기(mv)만 하므로 지금 실행 중인 것은 그대로, 다음 실행부터 새 버전
 self_update() {
   local tmp="$SELF_PATH.new"

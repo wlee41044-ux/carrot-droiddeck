@@ -1746,6 +1746,15 @@ public class MainActivity extends Activity {
                 sb.append("── 당근 상태 (").append(ago < 120 ? ago + "초" : (ago / 60) + "분").append(" 전) ──\n").append(new String(readAllBytes(in), "UTF-8").trim()).append("\n\n");
             } catch (Exception ignored) { }
         }
+        java.io.File ml = new java.io.File(dir, ".carrot-memlog.txt");
+        if (ml.isFile()) {
+            try (InputStream in = new java.io.FileInputStream(ml)) {
+                String[] ls = new String(readAllBytes(in), "UTF-8").trim().split("\n");
+                sb.append("── 메모리 흐름 (10초마다, 맨 끝이 가장 최근) ──\n");
+                for (int i = Math.max(0, ls.length - 18); i < ls.length; i++) sb.append(ls[i]).append("\n");
+                sb.append("\n");
+            } catch (Exception ignored) { }
+        }
         java.io.File up = new java.io.File(dir, ".carrot-update");
         for (String n : new String[]{"carrot.sh", "inbox_server.py"}) {
             java.io.File f = new java.io.File(up, n);
