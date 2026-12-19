@@ -2392,12 +2392,37 @@ public class MainActivity extends Activity {
         }
     }
 
+    static final String RAW_BASE = "https://raw.githubusercontent.com/wlee41044-ux/carrot-droiddeck/";
+    static final String HEAD_URL = "https://api.github.com/repos/wlee41044-ux/carrot-droiddeck/commits/main";
+    volatile String updateRef = "main";   // 최신 커밋 번호 (주소에 넣으면 저장된 옛 사본이 안 옴)
+
+    /** 최신 커밋 번호 (실패하면 main) — raw 주소는 몇 분씩 옛 파일을 주기 때문 */
+    String latestRef() {
+        try {
+            HttpURLConnection c = (HttpURLConnection) new URL(HEAD_URL).openConnection();
+            c.setConnectTimeout(5000);
+            c.setReadTimeout(8000);
+            c.setUseCaches(false);
+            c.setRequestProperty("Accept", "application/vnd.github.sha");
+            if (c.getResponseCode() == 200) {
+                try (InputStream in = c.getInputStream()) {
+                    String sha = new String(readAllBytes(in), "UTF-8").trim();
+                    if (sha.matches("[0-9a-f]{40}")) return sha;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return "main";
+    }
+
     /** quiet=true: 새 버전이 있을 때만 알림 */
     void checkUpdate(boolean quiet) {
         if (updating) return;
         net.execute(() -> {
             try {
-                HttpURLConnection c = (HttpURLConnection) new URL(VERSION_URL + "?t=" + System.currentTimeMillis()).openConnection();
+                String ref = latestRef();
+                updateRef = ref;
+                HttpURLConnection c = (HttpURLConnection) new URL(RAW_BASE + ref + "/apk/version.json?t=" + System.currentTimeMillis()).openConnection();
                 c.setConnectTimeout(5000);
                 c.setReadTimeout(8000);
                 c.setUseCaches(false);
@@ -2444,7 +2469,7 @@ public class MainActivity extends Activity {
         net.execute(() -> {
             java.io.File f = new java.io.File(getCacheDir(), "update.apk");
             try {
-                HttpURLConnection c = (HttpURLConnection) new URL(APK_URL + "?t=" + System.currentTimeMillis()).openConnection();
+                HttpURLConnection c = (HttpURLConnection) new URL(RAW_BASE + updateRef + "/apk/CarrotSend.apk?t=" + System.currentTimeMillis()).openConnection();
                 c.setConnectTimeout(8000);
                 c.setReadTimeout(30000);
                 c.setUseCaches(false);
