@@ -1265,12 +1265,7 @@ public class MainActivity extends Activity {
         e.apply();
     }
 
-    /** 게임 방식이었는데 이 앱으로 넘어온 뒤 끊김 = DroidDeck이 쉬는 중 → 아직 '안 함'이 아님 */
-    void learnPaused() {
-        if (bgOk() && "game".equals(prefs().getString("last_session", ""))
-                && System.currentTimeMillis() - prefs().getLong("last_session_at", 0) < 10 * 60 * 1000L)
-            prefs().edit().putBoolean("bg_ok", false).apply();
-    }
+    // 한 번 '안 함'으로 확인되면 계속 유지 (DroidDeck을 닫거나 당근을 다시 켤 때 끊기는 건 정상이라 되돌리지 않음)
 
     void updateSetupBox() {
         if (setupBox == null) return;
@@ -2622,7 +2617,6 @@ public class MainActivity extends Activity {
         connected = j != null;
         learnSetup(j);
         if (j != null) { remoteReady = j.optBoolean("remote", false); JSONArray ja = j.optJSONArray("jobs"); if (ja != null) remoteJobs = ja; }
-        if (j == null && wasConnected) learnPaused();
         if (j != null) {
             helperVersion = j.optInt("version", 0);
             installed = j.optBoolean("installed", false);
