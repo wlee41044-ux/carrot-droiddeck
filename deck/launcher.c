@@ -250,7 +250,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     wchar_t logp[MAX_PATH * 2];
     _snwprintf(logp, MAX_PATH * 2, L"%ls\\launcher-log.txt", base);
     logf = _wfopen(logp, L"w");
-    logw(L"당근 실행기 v5 시작: %ls%ls", self_path, chained ? L" (최신 실행기로 넘겨받음)" : L"");
+    logw(L"당근 실행기 v6 시작: %ls%ls", self_path, chained ? L" (최신 실행기로 넘겨받음)" : L"");
 
     wchar_t info_path[MAX_PATH * 2];
     _snwprintf(info_path, MAX_PATH * 2, L"%ls\\carrot-linux.txt", base);
@@ -305,7 +305,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
         logw(L"-app.exe 없음 → 설치된 당근 사용: %ls (데이터 %ls)", real, root);
         if (GetFileAttributesW(real) == INVALID_FILE_ATTRIBUTES) {
             logw(L"설치된 당근도 없음");
-            MessageBoxW(NULL, L"당근 프로그램을 찾지 못했습니다.\nDroidDeck 데스크톱 터미널에서 bash ~/carrot.sh deck 을 실행해 주세요.",
+            MessageBoxW(NULL, L"당근 프로그램을 찾지 못했습니다.\n\n폰에서 '당근만화번역기' 앱을 열면 앱이 알아서 고쳐요.\n(처음 한 번: 당근 폴더 [이 폴더 사용] → [허용])",
                         L"당근망가번역기", MB_ICONERROR);
             return 1;
         }

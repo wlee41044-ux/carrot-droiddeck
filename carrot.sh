@@ -250,7 +250,7 @@ kill_all_carrot() {
 # DroidDeck은 '게임 추가'로 고른 .exe를 자체 Proton으로 데스크톱 없이 실행하고, droiddeck://game/<번호> 링크로 바깥 앱에서도 켤 수 있음.
 # DroidDeck의 exe 선택 창은 폰 저장소만 보여 주므로, 앱 프로그램만 폰 저장소에 복사하고 데이터는 리눅스 안 그대로 Z: 경로로 가리킴.
 DECK_OPTIONS="--no-sandbox --disable-gpu --disable-gpu-compositing --disable-gpu-sandbox --carrot-renderer-recovery"
-DECK_LAUNCHER_VERSION=5   # deck/launcher.c 를 바꾸면 올림 (사본 다시 만듦)
+DECK_LAUNCHER_VERSION=6   # deck/launcher.c 를 바꾸면 올림 (사본 다시 만듦)
 deck_stamp() { stat -c '%s.%Y' "$APP_DIR/$APP_EXE_NAME" "$APP_DIR/resources/app.asar" 2>/dev/null | tr '\n' ' '; }
 # 실행기: 남은 데이터 락을 치우고 당근(CarrotMangaTranslator-app.exe)을 옵션과 함께 실행 (deck/launcher.c)
 get_deck_launcher() {

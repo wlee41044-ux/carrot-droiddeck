@@ -72,6 +72,7 @@ public class MainActivity extends Activity {
     static final String DROIDDECK_PACKAGE = "com.droiddeck.launcher";
     static final int REQ_GALLERY = 1;
     static final int REQ_FILES = 2;
+    static final int REQ_DECK_TREE = 3;
     static final int HELPER_MIN_VERSION = 4;
 
     // 당근 앱과 같은 색 (src/renderer 의 palette)
@@ -808,6 +809,207 @@ public class MainActivity extends Activity {
         }
     }
 
+
+    // ------------------------------------------------------------------ 폰 저장소의 당근 폴더 자동 고침
+    // Download/CarrotMangaTranslator 의 파일들은 DroidDeck(리눅스)이 만든 것이라, 보통 앱은 고칠 수 없음.
+    // 사용자가 그 폴더 하나만 '허용'해 주면(한 번), 실행기(CarrotMangaTranslator.exe)·설정 파일을 앱이 알아서
+    // 최신으로 바꿈 → "CarrotMangaTranslator-app.exe 가 없습니다" 같은 오류에 터미널이 필요 없음.
+
+    static final String EXT_AUTH = "com.android.externalstorage.documents";
+    static final String DECK_DOC = "primary:Download/CarrotMangaTranslator";
+    static final String DECK_EXE = "CarrotMangaTranslator.exe";
+    static final String DECK_APP_EXE = "CarrotMangaTranslator-app.exe";
+    Runnable afterDeckTree;
+    byte[] launcherBytes;
+
+    Uri deckTree() {
+        String t = getSharedPreferences("app", MODE_PRIVATE).getString("deck_tree", null);
+        if (t == null) return null;
+        Uri u = Uri.parse(t);
+        for (android.content.UriPermission perm : getContentResolver().getPersistedUriPermissions())
+            if (perm.getUri().equals(u) && perm.isWritePermission()) return u;
+        return null;
+    }
+
+    /** 게임 방식인데 폴더 권한이 없고 아직 안 물어봤으면 true */
+    boolean needDeckFolderAsk() {
+        return Build.VERSION.SDK_INT >= 26 && deckTree() == null
+                && !getSharedPreferences("app", MODE_PRIVATE).getBoolean("deck_tree_asked", false);
+    }
+
+    void askDeckFolder(Runnable after) {
+        afterDeckTree = after;
+        new AlertDialog.Builder(this)
+                .setTitle("한 번만 허용해 주세요")
+                .setMessage("당근 폴더(Download › CarrotMangaTranslator)를 이 앱이 고칠 수 있게 허용하면, "
+                        + "앞으로 'exe 가 없습니다' 같은 오류를 앱이 알아서 고쳐요. 터미널이 필요 없어요.\n\n"
+                        + "다음 화면에서 아래쪽 [이 폴더 사용] → [허용] 두 번만 누르세요.")
+                .setPositiveButton("허용하러 가기", (d, w) -> openDeckTreePicker())
+                .setNegativeButton("나중에", (d, w) -> {
+                    getSharedPreferences("app", MODE_PRIVATE).edit().putBoolean("deck_tree_asked", true).apply();
+                    runAfterDeckTree();
+                })
+                .setCancelable(false)
+                .show();
+    }
+
+    void runAfterDeckTree() {
+        Runnable r = afterDeckTree;
+        afterDeckTree = null;
+        if (r != null) r.run();
+    }
+
+    void openDeckTreePicker() {
+        getSharedPreferences("app", MODE_PRIVATE).edit().putBoolean("deck_tree_asked", true).apply();
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+        if (Build.VERSION.SDK_INT >= 26)
+            i.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI,
+                    android.provider.DocumentsContract.buildDocumentUri(EXT_AUTH, DECK_DOC));
+        try {
+            startActivityForResult(i, REQ_DECK_TREE);
+        } catch (Exception e) {
+            Toast.makeText(this, "폴더 선택 화면을 열 수 없어요.", Toast.LENGTH_LONG).show();
+            runAfterDeckTree();
+        }
+    }
+
+    void onDeckTreeResult(int res, Intent data) {
+        Uri tree = res == RESULT_OK && data != null ? data.getData() : null;
+        if (tree == null) { runAfterDeckTree(); return; }
+        String id = android.provider.DocumentsContract.getTreeDocumentId(tree);
+        if (!DECK_DOC.equalsIgnoreCase(id)) {
+            new AlertDialog.Builder(this)
+                    .setTitle("다른 폴더를 골랐어요")
+                    .setMessage("Download 안의 CarrotMangaTranslator 폴더에서 [이 폴더 사용]을 눌러 주세요.\n(고른 폴더: " + id + ")")
+                    .setPositiveButton("다시 고르기", (d, w) -> openDeckTreePicker())
+                    .setNegativeButton("나중에", (d, w) -> runAfterDeckTree())
+                    .show();
+            return;
+        }
+        try {
+            getContentResolver().takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        } catch (Exception e) {
+            Toast.makeText(this, "권한을 저장하지 못했어요: " + e.getClass().getSimpleName(), Toast.LENGTH_LONG).show();
+            runAfterDeckTree();
+            return;
+        }
+        getSharedPreferences("app", MODE_PRIVATE).edit().putString("deck_tree", tree.toString()).apply();
+        net.execute(() -> {
+            String fixed = repairDeckFolder();
+            main.post(() -> {
+                Toast.makeText(this, fixed != null ? fixed : "허용됐어요. 이제 당근 폴더는 앱이 알아서 챙겨요.", Toast.LENGTH_LONG).show();
+                if (currentSection != null && "deckgame".equals(currentSection)) renderSection();
+                runAfterDeckTree();
+            });
+        });
+    }
+
+    byte[] bundledLauncher() {
+        if (launcherBytes == null) {
+            try (InputStream in = getAssets().open("CarrotLauncher.exe")) {
+                ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                byte[] b = new byte[16384];
+                int n;
+                while ((n = in.read(b)) > 0) bo.write(b, 0, n);
+                launcherBytes = bo.toByteArray();
+            } catch (Exception e) {
+                return null;
+            }
+        }
+        return launcherBytes;
+    }
+
+    /** 폴더 안 파일 이름 → [문서 id, 크기] */
+    HashMap<String, String[]> deckChildren(Uri tree) {
+        HashMap<String, String[]> m = new HashMap<>();
+        Uri kids = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(tree, android.provider.DocumentsContract.getTreeDocumentId(tree));
+        try (Cursor c = getContentResolver().query(kids, new String[]{
+                android.provider.DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                android.provider.DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                android.provider.DocumentsContract.Document.COLUMN_SIZE}, null, null, null)) {
+            while (c != null && c.moveToNext()) m.put(c.getString(1), new String[]{c.getString(0), String.valueOf(c.getLong(2))});
+        } catch (Exception ignored) {
+        }
+        return m;
+    }
+
+    boolean sameBytes(Uri doc, byte[] want) {
+        try (InputStream in = getContentResolver().openInputStream(doc)) {
+            if (in == null) return false;
+            byte[] have = readAllBytes(in);
+            return java.util.Arrays.equals(have, want);
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    static byte[] readAllBytes(InputStream in) throws java.io.IOException {
+        ByteArrayOutputStream bo = new ByteArrayOutputStream();
+        byte[] b = new byte[16384];
+        int n;
+        while ((n = in.read(b)) > 0) bo.write(b, 0, n);
+        return bo.toByteArray();
+    }
+
+    /** 새 파일에 다 쓴 다음 바꿔 끼움 (실행 중인 파일도 안전) */
+    boolean putDeckFile(Uri tree, HashMap<String, String[]> kids, String name, byte[] data, String mime) {
+        ContentResolver cr = getContentResolver();
+        Uri dir = android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, android.provider.DocumentsContract.getTreeDocumentId(tree));
+        String tmpName = name + ".new";
+        try {
+            String[] oldTmp = kids.get(tmpName);
+            if (oldTmp != null) android.provider.DocumentsContract.deleteDocument(cr, android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, oldTmp[0]));
+            Uri tmp = android.provider.DocumentsContract.createDocument(cr, dir, mime, tmpName);
+            if (tmp == null) return false;
+            try (OutputStream os = cr.openOutputStream(tmp, "wt")) {
+                if (os == null) return false;
+                os.write(data);
+            }
+            String[] old = kids.get(name);
+            if (old != null) android.provider.DocumentsContract.deleteDocument(cr, android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, old[0]));
+            Uri done = android.provider.DocumentsContract.renameDocument(cr, tmp, name);
+            return done != null;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * 당근 폴더 점검·고침. 고친 게 있으면 한 줄 설명, 없으면 null. (백그라운드 스레드에서 부름)
+     * - CarrotMangaTranslator.exe 가 진짜 당근(큰 파일)이고 -app.exe 가 없으면 → 이름을 -app.exe 로 바꿈
+     * - CarrotMangaTranslator.exe 를 앱에 든 최신 실행기로 (다를 때만)
+     * - carrot-linux.txt / data-root.txt 가 없으면 기본값으로 만듦
+     */
+    synchronized String repairDeckFolder() {
+        Uri tree = deckTree();
+        byte[] launcher = bundledLauncher();
+        if (tree == null || launcher == null) return null;
+        ContentResolver cr = getContentResolver();
+        List<String> done = new ArrayList<>();
+        try {
+            HashMap<String, String[]> kids = deckChildren(tree);
+            String[] exe = kids.get(DECK_EXE);
+            if (exe != null && kids.get(DECK_APP_EXE) == null && Long.parseLong(exe[1]) > 5_000_000L) {
+                Uri moved = android.provider.DocumentsContract.renameDocument(cr,
+                        android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, exe[0]), DECK_APP_EXE);
+                if (moved != null) { done.add("당근 본체 정리"); kids = deckChildren(tree); exe = kids.get(DECK_EXE); }
+            }
+            boolean same = exe != null && Long.parseLong(exe[1]) == launcher.length
+                    && sameBytes(android.provider.DocumentsContract.buildDocumentUriUsingTree(tree, exe[0]), launcher);
+            if (!same && putDeckFile(tree, kids, DECK_EXE, launcher, "application/octet-stream")) done.add("실행기 최신으로");
+            if (kids.get("carrot-linux.txt") == null
+                    && putDeckFile(tree, kids, "carrot-linux.txt", "/root/carrot.sh\n/root\n/root/carrot/bin/xdg-open\n".getBytes("UTF-8"), "text/plain"))
+                done.add("연결 정보");
+            if (kids.get("data-root.txt") == null
+                    && putDeckFile(tree, kids, "data-root.txt", "Z:\\root\\carrot\\compat\\pfx\\drive_c\\CarrotMangaTranslator\\data\n".getBytes("UTF-8"), "text/plain"))
+                done.add("데이터 위치");
+        } catch (Exception ignored) {
+        }
+        return done.isEmpty() ? null : "당근 폴더를 고쳤어요: " + String.join(", ", done);
+    }
+
     /** 우편함 파일들을 미리 만들어 둠 (carrot.sh 는 파일이 있을 때만 씀) */
     void ensureMailboxes() {
         net.execute(() -> {
@@ -1453,6 +1655,22 @@ public class MainActivity extends Activity {
 
     /** DroidDeck이 당근(추가한 게임)을 바로 실행. 이미 실행 중이면 그 화면으로 돌아감 */
     boolean openDeckLink() {
+        // 실행 전에 폰 저장소의 당근 폴더(실행기 등)를 먼저 고침. 권한이 없으면 한 번만 물어봄
+        if (needDeckFolderAsk()) { askDeckFolder(this::openDeckLinkNow); return true; }
+        if (deckTree() != null) {
+            net.execute(() -> {
+                String fixed = repairDeckFolder();
+                main.post(() -> {
+                    if (fixed != null) Toast.makeText(this, fixed, Toast.LENGTH_SHORT).show();
+                    openDeckLinkNow();
+                });
+            });
+            return true;
+        }
+        return openDeckLinkNow();
+    }
+
+    boolean openDeckLinkNow() {
         String link = deckLink();
         try {
             Intent i;
@@ -1547,6 +1765,17 @@ public class MainActivity extends Activity {
             run.setOnClickListener(v -> openDeckLink());
             addFull(k0, run, 48, 10);
         }
+
+        LinearLayout kf = card(c, "폴더 자동 고침" + (deckTree() != null ? "  ✔ 켜짐" : ""));
+        kf.addView(text(deckTree() != null
+                ? "당근을 열 때마다 앱이 실행기를 최신으로 맞추고, 'exe 가 없습니다' 같은 오류를 알아서 고쳐요."
+                : "당근 폴더를 한 번만 허용하면, 실행기 오류를 앱이 알아서 고쳐요. ([이 폴더 사용] → [허용])", 14, DIM, false));
+        Button fb = button(deckTree() != null ? "지금 점검하기" : "폴더 허용하기", deckTree() != null ? CARD : ACCENT, deckTree() != null ? TEXT : Color.WHITE, 48);
+        fb.setOnClickListener(v -> {
+            if (deckTree() == null) { afterDeckTree = null; openDeckTreePicker(); return; }
+            net.execute(() -> { String f = repairDeckFolder(); main.post(() -> Toast.makeText(this, f != null ? f : "이상 없어요 ✔", Toast.LENGTH_LONG).show()); });
+        });
+        addFull(kf, fb, 48, 10);
 
         LinearLayout k1 = card(c, "1. 폰 저장소에 당근 준비" + (direct ? "  ✔" : ""));
         k1.addView(text("당근 프로그램을 폰의 Download/CarrotMangaTranslator 폴더로 복사해요. (작업·모델 데이터는 지금 그대로 같이 써요)\n"
@@ -2116,6 +2345,10 @@ public class MainActivity extends Activity {
         if (deckLinkOpenedAt > 0 && !inApp && System.currentTimeMillis() - deckLinkOpenedAt > 1500) enterApp();
         main.removeCallbacks(pingLoop);
         pingLoop.run();
+        if (deckTree() != null) net.execute(() -> {
+            String f = repairDeckFolder();
+            if (f != null) main.post(() -> Toast.makeText(this, f, Toast.LENGTH_SHORT).show());
+        });
         // 한 번만: DroidDeck 백그라운드 일시 중지 때문에 연결이 끊기는 문제 안내
         if (!getSharedPreferences("app", MODE_PRIVATE).getBoolean("bg_tip_shown", false))
             main.postDelayed(() -> { if (resumed && !isFinishing()) showBgTip(); }, 1200);
@@ -2177,6 +2410,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == REQ_DECK_TREE) { onDeckTreeResult(res, data); return; }
         if (res != RESULT_OK || data == null) { autoSendAfterPick = false; return; }
         List<Uri> uris = new ArrayList<>();
         ClipData clip = data.getClipData();

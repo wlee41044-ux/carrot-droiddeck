@@ -10,7 +10,9 @@ OUT=build
 rm -rf "$OUT"; mkdir -p "$OUT/res" "$OUT/gen" "$OUT/classes" "$OUT/dex"
 
 "$BT/aapt2" compile --dir res -o "$OUT/res.zip"
-"$BT/aapt2" link -o "$OUT/base.apk" -I "$JAR" --manifest AndroidManifest.xml \
+# DroidDeck 당근 폴더를 앱이 고칠 때 쓰는 최신 실행기
+mkdir -p "$OUT/assets"; cp ../deck/CarrotLauncher.exe "$OUT/assets/CarrotLauncher.exe"
+"$BT/aapt2" link -o "$OUT/base.apk" -I "$JAR" --manifest AndroidManifest.xml -A "$OUT/assets" \
   --java "$OUT/gen" --min-sdk-version 26 --target-sdk-version 35 "$OUT/res.zip"
 
 javac -encoding UTF-8 --release 11 -nowarn -classpath "$JAR" -d "$OUT/classes" \
