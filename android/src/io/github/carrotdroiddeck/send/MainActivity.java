@@ -1474,6 +1474,9 @@ public class MainActivity extends Activity {
                 why.setPadding(0, dp(4), 0, 0);
                 jobsBox.addView(why);
             }
+            Button lg = button("실행기 기록 보기 (캡처해서 보내 주세요)", ELEV, TEXT, 40);
+            lg.setOnClickListener(v -> showLauncherLog());
+            addFull(jobsBox, lg, 40, 8);
         }
         boolean anyDone = false;
         for (JSONObject j : list) {
@@ -1493,6 +1496,39 @@ public class MainActivity extends Activity {
             g.setOnClickListener(v -> openGalleryApp());
             addFull(jobsBox, g, 44, 10);
         }
+    }
+
+    /** Download/CarrotMangaTranslator/launcher-log.txt + 최신본 폴더 상태 → 창으로 보여 줌 (문제 찾기용) */
+    void showLauncherLog() {
+        java.io.File dir = new java.io.File(android.os.Environment.getExternalStorageDirectory(), "Download/CarrotMangaTranslator");
+        StringBuilder sb = new StringBuilder();
+        sb.append("앱 ").append(myVersionName()).append(" / 도우미 v").append(helperVersion).append(" / ").append(helperSession).append("\n");
+        java.io.File up = new java.io.File(dir, ".carrot-update");
+        for (String n : new String[]{"carrot.sh", "inbox_server.py"}) {
+            java.io.File f = new java.io.File(up, n);
+            sb.append(n).append(": ").append(f.isFile() ? f.length() + "바이트" : "없음").append("\n");
+        }
+        java.io.File exe = new java.io.File(dir, DECK_EXE);
+        sb.append("실행기 파일: ").append(exe.isFile() ? exe.length() + "바이트, " + new java.text.SimpleDateFormat("MM-dd HH:mm", Locale.KOREA).format(new java.util.Date(exe.lastModified())) : "없음").append("\n\n");
+        java.io.File log = new java.io.File(dir, "launcher-log.txt");
+        if (!log.isFile()) sb.append("launcher-log.txt 없음 (모든 파일 접근이 꺼져 있거나 실행기가 아직 안 켜짐)");
+        else {
+            try (InputStream in = new java.io.FileInputStream(log)) {
+                String t = new String(readAllBytes(in), "UTF-8");
+                String[] lines = t.split("\n");
+                int from = Math.max(0, lines.length - 40);
+                sb.append("기록 시각: ").append(new java.text.SimpleDateFormat("MM-dd HH:mm", Locale.KOREA).format(new java.util.Date(log.lastModified()))).append("\n");
+                for (int i = from; i < lines.length; i++) sb.append(lines[i].trim()).append("\n");
+            } catch (Exception e) {
+                sb.append("기록을 못 읽음: ").append(e.getMessage());
+            }
+        }
+        TextView tv = text(sb.toString(), 11, TEXT, false);
+        tv.setTextIsSelectable(true);
+        tv.setPadding(dp(16), dp(8), dp(16), dp(8));
+        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        sv.addView(tv);
+        new AlertDialog.Builder(this).setTitle("실행기 기록").setView(sv).setPositiveButton("닫기", null).show();
     }
 
     void openGalleryApp() {
