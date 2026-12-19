@@ -23,9 +23,9 @@
 #include <string.h>
 
 #define REAL_EXE L"CarrotMangaTranslator-app.exe"
-#define LAUNCHER_VERSION 9
+#define LAUNCHER_VERSION 10
 /* 다른 실행기 파일 안에서 버전을 읽을 수 있게 박아 두는 표시 (최신일 때만 넘겨줌) */
-volatile const char VERSION_MARK[] = "CARROT-LAUNCHER-VERSION:0009;";
+volatile const char VERSION_MARK[] = "CARROT-LAUNCHER-VERSION:0010;";
 #define LOCK_DIR L".mgt-instance-lock"
 static const wchar_t *FLAGS[] = {
     L"--no-sandbox", L"--disable-gpu", L"--disable-gpu-compositing",
@@ -255,6 +255,47 @@ static int exe_version(const wchar_t *path) {
     return 0;
 }
 
+/* 글 파일 안 "key숫자" 줄의 숫자 (줄 맨 앞에 있어야 함). 파일 없음 -1, 표시 없음 0 */
+static int text_version(const wchar_t *path, const char *key) {
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return -1;
+    static char buf[1 << 18];
+    DWORD got = 0;
+    BOOL ok = ReadFile(f, buf, sizeof(buf) - 1, &got, NULL);
+    CloseHandle(f);
+    if (!ok) return -1;
+    buf[got] = 0;
+    size_t kl = strlen(key);
+    for (char *p = buf; p && *p; p = strchr(p, '\n')) {
+        if (*p == '\n') p++;
+        if (strncmp(p, key, kl) == 0) {
+            int v = 0;
+            for (char *q = p + kl; *q >= '0' && *q <= '9'; q++) v = v * 10 + (*q - '0');
+            return v;
+        }
+    }
+    return 0;
+}
+
+/* 폰 앱이 넣어 둔 최신 파일(.carrot-update\name)이 리눅스 쪽보다 새것이면 바꿔 끼움 (인터넷 없이 업데이트) */
+static void sync_linux_file(const wchar_t *base, const wchar_t *name, const wchar_t *dst_unix, const char *key) {
+    wchar_t src[MAX_PATH * 2], dst[MAX_PATH * 2], tmp[MAX_PATH * 2 + 8];
+    _snwprintf(src, MAX_PATH * 2, L"%ls\\.carrot-update\\%ls", base, name);
+    _snwprintf(dst, MAX_PATH * 2, L"Z:%ls", dst_unix);
+    for (wchar_t *q = dst; *q; q++) if (*q == L'/') *q = L'\\';
+    int vs = text_version(src, key), vd = text_version(dst, key);
+    if (vs <= 0) return;
+    logw(L"%ls: 폰 앱 v%d / 리눅스 v%d", name, vs, vd);
+    if (vs <= vd) return;
+    _snwprintf(tmp, MAX_PATH * 2 + 8, L"%ls.new", dst);
+    if (CopyFileW(src, tmp, FALSE) && MoveFileExW(tmp, dst, MOVEFILE_REPLACE_EXISTING))
+        logw(L"  → 리눅스 쪽 %ls 를 v%d 로 바꿈", name, vs);
+    else {
+        logw(L"  → 바꾸기 실패 (오류 %lu)", GetLastError());
+        DeleteFileW(tmp);
+    }
+}
+
 /* 로그인 창 열기: BROWSER 환경 변수로 불렸을 때 (CarrotLauncher.exe https://...)
  * 1) 폰 앱 우편함(carrot-app-login.txt)에 주소를 적고  2) 리눅스 쪽 xdg-open 도우미 → DroidDeck → 폰 브라우저 */
 static int open_url_mode(const wchar_t *base, const wchar_t *arg) {
@@ -396,6 +437,18 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     _snwprintf(restart_flag, MAX_PATH * 2, L"%ls\\.carrot-restart", base);
     DeleteFileW(restart_flag);
     DWORD code = 0;
+
+    if (safe_unix(info[0]) && safe_unix(info[1])) {
+        wchar_t helper_dst[1100], d1[1100];
+        _snwprintf(d1, 1100, L"Z:%ls/carrot", info[1]);
+        for (wchar_t *q = d1; *q; q++) if (*q == L'/') *q = L'\\';
+        CreateDirectoryW(d1, NULL);
+        wcsncat(d1, L"\\bin", 1099 - wcslen(d1));
+        CreateDirectoryW(d1, NULL);
+        _snwprintf(helper_dst, 1100, L"%ls/carrot/bin/inbox_server.py", info[1]);
+        sync_linux_file(base, L"carrot.sh", info[0], "SCRIPT_VERSION=");
+        sync_linux_file(base, L"inbox_server.py", helper_dst, "VERSION = ");
+    }
 
   again:
     run_game_prep(base, info);

@@ -1025,6 +1025,10 @@ public class MainActivity extends Activity {
         });
     }
 
+    byte[] assetBytes(String name) {
+        try (InputStream in = getAssets().open(name)) { return readAllBytes(in); } catch (Exception e) { return null; }
+    }
+
     byte[] bundledLauncher() {
         if (launcherBytes == null) {
             try (InputStream in = getAssets().open("CarrotLauncher.exe")) {
@@ -1145,6 +1149,20 @@ public class MainActivity extends Activity {
                 try (InputStream in = new java.io.FileInputStream(exe)) { same = java.util.Arrays.equals(readAllBytes(in), launcher); }
             }
             if (!same && putFile(dir, DECK_EXE, launcher)) done.add("실행기 최신으로");
+            // 리눅스 쪽 carrot.sh·도우미 최신본 (실행기가 당근을 켜기 전에 버전을 보고 바꿔 끼움 → 인터넷 없이도 업데이트)
+            java.io.File up = new java.io.File(dir, ".carrot-update");
+            if (up.isDirectory() || up.mkdirs()) {
+                for (String n : new String[]{"carrot.sh", "inbox_server.py"}) {
+                    byte[] b = assetBytes(n);
+                    if (b == null) continue;
+                    java.io.File f = new java.io.File(up, n);
+                    boolean eq = false;
+                    if (f.isFile() && f.length() == b.length) {
+                        try (InputStream in = new java.io.FileInputStream(f)) { eq = java.util.Arrays.equals(readAllBytes(in), b); }
+                    }
+                    if (!eq && putFile(up, n, b)) done.add("도우미 최신본");
+                }
+            }
             if (!new java.io.File(dir, "carrot-linux.txt").exists()
                     && putFile(dir, "carrot-linux.txt", "/root/carrot.sh\n/root\n/root/carrot/bin/xdg-open\n".getBytes("UTF-8")))
                 done.add("연결 정보");
