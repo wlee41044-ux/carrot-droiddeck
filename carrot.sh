@@ -137,7 +137,18 @@ inbox_running() { curl -fsS -m 2 "http://127.0.0.1:$INBOX_PORT/ping" 2>/dev/null
 inbox_version() { curl -fsS -m 2 "http://127.0.0.1:$INBOX_PORT/ping" 2>/dev/null | sed -n 's/.*"version": *\([0-9]*\).*/\1/p'; }
 inbox_env() {  # 도우미(inbox_server.py)에 넘기는 값
   env CARROT_CONFIG="$CONF" CARROT_INBOX_WIN='C:\CarrotInbox' CARROT_SCRIPT="$SELF_PATH" \
-      CARROT_DATA="$APP_DIR/data" CARROT_APP_EXE="$APP_EXE" CARROT_PENDING="$PENDING_SETTINGS" "$@"
+      CARROT_DATA="$APP_DIR/data" CARROT_APP_EXE="$APP_EXE" CARROT_PENDING="$PENDING_SETTINGS" CARROT_LOGDIR="$LOGDIR" "$@"
+}
+HELPER_VERSION=4
+# 이 스크립트 자동 업데이트: 새 파일로 바꿔치기(mv)만 하므로 지금 실행 중인 것은 그대로, 다음 실행부터 새 버전
+self_update() {
+  local tmp="$SELF_PATH.new"
+  curl -fsSL -m 20 -o "$tmp" "https://raw.githubusercontent.com/$SELF_REPO/main/carrot.sh" 2>/dev/null || { rm -f "$tmp"; return 1; }
+  if head -n1 "$tmp" | grep -q '^#!/usr/bin/env bash' && grep -q 'SELF_REPO=' "$tmp" && bash -n "$tmp" 2>/dev/null \
+     && ! cmp -s "$tmp" "$SELF_PATH"; then
+    chmod +x "$tmp"; mv -f "$tmp" "$SELF_PATH"; return 0
+  fi
+  rm -f "$tmp"; return 1
 }
 get_inbox_server() {
   local f="$BIN/inbox_server.py"
@@ -148,8 +159,8 @@ get_inbox_server() {
 }
 start_inbox() {
   if inbox_running; then
-    if [ "$(inbox_version)" -ge 3 ] 2>/dev/null; then ok "앱 도우미가 이미 켜져 있습니다 (C:\\CarrotInbox)"; return 0; fi
-    # 예전 버전 도우미(당근 켜기 기능 없음) → 새 버전으로 교체
+    if [ "$(inbox_version)" -ge "$HELPER_VERSION" ] 2>/dev/null; then ok "앱 도우미가 이미 켜져 있습니다 (C:\\CarrotInbox)"; return 0; fi
+    # 예전 버전 도우미 → 새 버전으로 교체
     pkill -f 'inbox_server\.py' 2>/dev/null; sleep 1
   fi
   get_inbox_server || { warn "앱 도우미 프로그램을 받지 못했습니다. ('당근 for DroidDeck' 앱 연동 없이 계속)"; return 1; }
@@ -226,6 +237,13 @@ X-GNOME-Autostart-enabled=true
 X-KDE-autostart-after=panel
 DESK
   chmod +x "$f"
+  # DroidDeck 데스크톱이 위 자동 실행 항목을 안 읽는 경우 대비: Plasma 시작 스크립트 + 터미널 열 때
+  mkdir -p "$HOME/.config/plasma-workspace/env"
+  printf '#!/bin/sh\n# 당근만화번역기 앱 도우미 (carrot.sh)\n( sleep 8; bash "%s" helper >/dev/null 2>&1 ) &\n' "$SELF_PATH" > "$HOME/.config/plasma-workspace/env/carrot-helper.sh"
+  chmod +x "$HOME/.config/plasma-workspace/env/carrot-helper.sh"
+  if ! grep -q 'carrot.sh helper' "$HOME/.bashrc" 2>/dev/null; then
+    printf '\n# 당근만화번역기 앱 도우미가 꺼져 있으면 켜기 (carrot.sh)\n( curl -fsS -m 1 http://127.0.0.1:%s/ping >/dev/null 2>&1 || bash "%s" helper >/dev/null 2>&1 & )\n' "$INBOX_PORT" "$SELF_PATH" >> "$HOME/.bashrc"
+  fi
 }
 # 당근을 터미널 창과 함께 새로 실행 (화면이 있으면 konsole)
 launch_visible() {
@@ -261,6 +279,8 @@ fit_window_bg() {
 
 # 자동 실행으로 켜진 경우: 설정에서 꺼져 있으면 바로 종료
 if [ "$MODE" = autorun ] || [ "$MODE" = helper ]; then
+  self_update >/dev/null 2>&1
+  apply_autostart >/dev/null 2>&1
   command -v python3 >/dev/null 2>&1 && command -v curl >/dev/null 2>&1 && start_inbox >>"$LOGDIR/inbox.log" 2>&1
   if [ "$MODE" = helper ]; then
     inbox_running && say "앱 도우미 켜짐 (127.0.0.1:$INBOX_PORT)" || say "앱 도우미를 켜지 못했습니다. 로그: $LOGDIR/inbox.log"
@@ -318,7 +338,7 @@ case "$MODE" in
     say "앱 도우미를 켭니다. 이 창을 닫으면 꺼집니다. (끄기: Ctrl+C, 백그라운드로 켜기: bash ~/carrot.sh helper)"
     say "받은 사진 위치: C:\CarrotInbox\<화 이름>   (리눅스: $INBOX_DIR)"
     exec env CARROT_CONFIG="$CONF" CARROT_INBOX_WIN='C:\CarrotInbox' CARROT_SCRIPT="$SELF_PATH" CARROT_DATA="$APP_DIR/data" \
-      CARROT_APP_EXE="$APP_EXE" CARROT_PENDING="$PENDING_SETTINGS" python3 -I "$BIN/inbox_server.py" "$INBOX_DIR" "$INBOX_PORT" ;;
+      CARROT_APP_EXE="$APP_EXE" CARROT_PENDING="$PENDING_SETTINGS" CARROT_LOGDIR="$LOGDIR" python3 -I "$BIN/inbox_server.py" "$INBOX_DIR" "$INBOX_PORT" ;;
   stop)
     say "남은 당근·Wine 프로그램:"
     { list_stopped_carrot; list_wine_procs; } | sort -u | cut -c1-150 | sed 's/^/  /'
@@ -335,6 +355,7 @@ exec > >(tee -a "$LOG") 2>&1
 
 say "당근망가번역기 for DroidDeck  ($(date '+%Y-%m-%d %H:%M:%S'), 모드: $MODE)"
 say "로그 파일: $LOG"
+self_update && info "carrot.sh 를 최신 버전으로 업데이트했습니다 (다음 실행부터 적용)"
 
 # =====================================================================
 step "기본 환경 확인"
@@ -517,6 +538,8 @@ if [ -n "$(list_stopped_carrot)" ] || list_wine_procs | awk '$2 ~ /^T/' | grep -
 elif list_wine_procs | grep -q 'CarrotMangaTranslator\.exe' && [ "$MODE" = "run" ]; then
   warn "당근망가번역기가 이미 실행 중입니다. 화면 아래 작업 표시줄에서 당근 창을 찾아 보세요."
   info "안 보이거나 응답이 없으면: bash ~/carrot.sh stop  → 그 다음 bash ~/carrot.sh"
+  apply_autostart >/dev/null 2>&1
+  start_inbox   # 폰 앱 도우미가 꺼져 있거나 예전 버전이면 새로 켬
   exit 0
 fi
 # =====================================================================

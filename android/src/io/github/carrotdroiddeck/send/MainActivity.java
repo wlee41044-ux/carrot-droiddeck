@@ -72,7 +72,7 @@ public class MainActivity extends Activity {
     static final String DROIDDECK_PACKAGE = "com.droiddeck.launcher";
     static final int REQ_GALLERY = 1;
     static final int REQ_FILES = 2;
-    static final int HELPER_MIN_VERSION = 3;
+    static final int HELPER_MIN_VERSION = 4;
 
     // 당근 앱과 같은 색 (src/renderer 의 palette)
     static final int BG = 0xFF101113;        // neutral-950
@@ -115,6 +115,7 @@ public class MainActivity extends Activity {
     String carrot = "unknown";  // off / preparing / starting / running
     boolean installed = false;
     int helperVersion = 0;
+    String progressText = "";
     boolean sending = false;
     boolean sortByName = true;
     boolean resumed = false;
@@ -367,7 +368,7 @@ public class MainActivity extends Activity {
             gateSpinner.setVisibility(View.GONE);
             stepLine(gateStep3, 3, "당근망가번역기 실행 (업데이트 필요)");
             gateTitle.setText("DroidDeck 쪽 업데이트가 필요해요");
-            gateDetail.setText("앱에서 당근을 켜려면 새 carrot.sh 가 필요해요.\n버튼을 누르고 DroidDeck 터미널에 붙여넣으면 업데이트 후 당근이 켜져요. (한 번만)");
+            gateDetail.setText("당근 실행 확인을 고친 새 carrot.sh 가 필요해요.\n당근을 닫고, 버튼을 누른 뒤 DroidDeck 터미널에 붙여넣어 주세요.\n이번이 마지막이에요. 다음부터는 carrot.sh 가 스스로 업데이트해요.");
             gateButtons("업데이트 명령 복사 + DroidDeck 열기", () -> copyAndOpen(INSTALL_CMD, "업데이트 명령을 복사했어요. 터미널에 붙여넣고 Enter."), null, null);
             return;
         }
@@ -382,13 +383,14 @@ public class MainActivity extends Activity {
             case "starting":
                 stepLine(gateStep3, 1, "당근망가번역기 실행 (창 여는 중)");
                 gateTitle.setText("당근 창을 여는 중…");
-                gateDetail.setText("보통 30초~1분 걸려요.");
+                gateDetail.setText("보통 30초~1분 걸려요. 창이 뜨면 자동으로 넘어가요.");
                 break;
             case "preparing":
                 stepLine(gateStep3, 1, installed ? "당근망가번역기 실행 (준비 중)" : "당근망가번역기 설치 중");
                 gateTitle.setText(installed ? "당근을 준비하고 있어요" : "당근을 설치하고 있어요");
                 gateDetail.setText(installed ? "Proton(Windows 실행기)을 준비하는 중이에요. 1~3분 걸릴 수 있어요."
-                        : "처음 한 번은 내려받기·설치로 10~20분 걸려요.\nDroidDeck 화면의 터미널에서 진행 상황을 볼 수 있어요.");
+                        : "처음 한 번은 내려받기·설치로 10~20분 걸려요.");
+                if (!progressText.isEmpty()) gateDetail.append("\n\n지금: " + progressText);
                 break;
             default: { // off: 켜기 요청
                 stepLine(gateStep3, 1, "당근망가번역기 실행 요청");
@@ -401,7 +403,7 @@ public class MainActivity extends Activity {
                 }
             }
         }
-        gateButtons(null, null, "진행 상황 보기 (DroidDeck 열기)", this::openDroidDeck);
+        gateButtons(null, null, "DroidDeck 화면 보기", this::openDroidDeck);
     }
 
     void requestLaunch() {
@@ -1184,6 +1186,7 @@ public class MainActivity extends Activity {
         if (j != null) {
             helperVersion = j.optInt("version", 0);
             installed = j.optBoolean("installed", false);
+            progressText = j.optString("progress", "");
             carrot = helperVersion >= HELPER_MIN_VERSION ? j.optString("carrot", "off") : "running";
         } else {
             carrot = "unknown";

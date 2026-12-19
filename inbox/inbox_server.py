@@ -21,7 +21,7 @@ import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-VERSION = 3
+VERSION = 4
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 INBOX = os.path.abspath(ARGS[0] if ARGS else "./CarrotInbox")
 PORT = int(ARGS[1]) if len(ARGS) > 1 else 38517
@@ -29,6 +29,7 @@ SCRIPT = os.environ.get("CARROT_SCRIPT", "")      # carrot.sh 위치 (당근 켜
 DATA = os.environ.get("CARROT_DATA", "")          # 당근 데이터 폴더 (settings.json 있는 곳, 리눅스 경로)
 APP_EXE = os.environ.get("CARROT_APP_EXE", "")    # 설치 확인용 (리눅스 경로)
 PENDING = os.environ.get("CARROT_PENDING", "")    # 당근이 켜져 있을 때 미뤄 둔 설정 변경
+LOGDIR = os.environ.get("CARROT_LOGDIR", "")      # carrot.sh 로그 폴더 (진행 단계 표시용)
 INBOX_WIN = os.environ.get("CARROT_INBOX_WIN", "C:\\CarrotInbox")
 CONFIG = os.environ.get("CARROT_CONFIG", "")   # carrot.sh 설정 파일 (~/carrot/config)
 MAX_BYTES = 80 * 1024 * 1024
@@ -85,13 +86,14 @@ EXE_MARK = "carrotmangatranslator.exe"
 _state_lock = threading.Lock()
 _last_launch = [0.0]
 _exe_seen_since = [0.0]
+_renderer_seen_since = [0.0]
 _win_cache = [0.0, False]
 SCRIPT_SKIP_MODES = {"stop", "inbox", "helper", "log", "url", "mobile", "autostart", "shortcut", "doctor", "download"}
 
 
 def scan_processes():
-    """(당근 exe 실행 중?, carrot.sh 가 실행/설치 중?)"""
-    exe = script = False
+    """(당근 exe 실행 중?, carrot.sh 가 실행/설치 중?, 화면 그리는 프로세스 있음?)"""
+    exe = script = renderer = False
     me = os.getpid()
     try:
         pids = [p for p in os.listdir("/proc") if p.isdigit()]
@@ -110,12 +112,14 @@ def scan_processes():
         line = " ".join(parts).lower()
         if EXE_MARK in line:
             exe = True
+            if "--type=renderer" in line:
+                renderer = True   # Electron 이 창 내용을 그리기 시작함
         for i, a in enumerate(parts):
             if a.endswith("carrot.sh") and os.path.basename(parts[0]) in ("bash", "sh"):
                 mode = parts[i + 1] if i + 1 < len(parts) else "run"
                 if mode not in SCRIPT_SKIP_MODES:
                     script = True
-    return exe, script
+    return exe, script, renderer
 
 
 def window_visible():
@@ -128,7 +132,7 @@ def window_visible():
     else:
         try:
             out = subprocess.run(["wmctrl", "-lx"], capture_output=True, text=True, timeout=4).stdout
-            result = any("carrotmangatranslator" in line.lower() for line in out.splitlines())
+            result = any(("carrotmangatranslator" in line.lower() or "당근" in line) for line in out.splitlines())
         except Exception:
             result = None
     _win_cache[0], _win_cache[1] = now, result
@@ -136,20 +140,54 @@ def window_visible():
 
 
 def carrot_state():
-    exe, script = scan_processes()
+    exe, script, renderer = scan_processes()
     now = time.time()
     if exe:
         if not _exe_seen_since[0]:
             _exe_seen_since[0] = now
-        win = window_visible()
-        # 창 확인이 안 되면(wmctrl 없음) 프로그램이 40초 이상 살아 있으면 켜진 것으로 봄
-        if win or (win is None and now - _exe_seen_since[0] > 40):
+        if renderer and not _renderer_seen_since[0]:
+            _renderer_seen_since[0] = now
+        if not renderer:
+            _renderer_seen_since[0] = 0.0
+        # DroidDeck 화면 방식에 따라 wmctrl 이 Wine 창을 못 볼 수 있으므로 창 확인은 '빨리 알아채기'용으로만 씀
+        if window_visible():
+            return "running"
+        if _renderer_seen_since[0] and now - _renderer_seen_since[0] > 6:
+            return "running"
+        if now - _exe_seen_since[0] > 45:
             return "running"
         return "starting"
     _exe_seen_since[0] = 0.0
+    _renderer_seen_since[0] = 0.0
     if script or now - _last_launch[0] < 20:
         return "preparing"
     return "off"
+
+
+STEP_RE = re.compile(r"^ \[(\d+)단계\] (.+)$")
+
+
+def progress_text():
+    """carrot.sh 마지막 로그에서 지금 단계와 마지막 메시지"""
+    if not LOGDIR:
+        return ""
+    path = os.path.join(LOGDIR, "latest.log")
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            size = f.tell()
+            f.seek(max(0, size - 16384))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return ""
+    step, last = "", ""
+    for line in lines:
+        m = STEP_RE.match(line)
+        if m:
+            step, last = "%s단계: %s" % (m.group(1), m.group(2).strip()), ""
+        elif line.strip().startswith(("✔", "⚠", "·", "✘", "이유:")):
+            last = line.strip()
+    return (step + ("\n" + last if last else "")).strip()[:300]
 
 
 def installed():
@@ -166,7 +204,8 @@ def launch_carrot():
             return False, "no-script"
         env = dict(os.environ)
         env.pop("PYTHONSAFEPATH", None)
-        if (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")) and shutil.which("konsole"):
+        # 폰 앱에서 켤 때는 터미널 창 없이 뒤에서 실행 (진행 단계는 앱에 표시, 기록은 ~/carrot/logs)
+        if os.environ.get("CARROT_LAUNCH_TERMINAL") == "1" and shutil.which("konsole") and (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")):
             cmd = ["konsole", "-p", "tabtitle=당근망가번역기", "-e", "bash", SCRIPT]
         else:
             cmd = ["bash", SCRIPT]
@@ -369,7 +408,7 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         if url.path == "/ping":
             return self.send_json(200, {"ok": True, "app": "carrot-droiddeck-inbox", "version": VERSION, "inbox": INBOX_WIN,
-                                        "carrot": carrot_state(), "installed": installed(),
+                                        "carrot": carrot_state(), "installed": installed(), "progress": progress_text(),
                                         "canLaunch": bool(SCRIPT) and os.path.isfile(SCRIPT)})
         if url.path == "/settings":
             return self.send_json(200, settings_json())
