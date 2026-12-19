@@ -31,3 +31,12 @@ fi
   --out "$OUT/CarrotSend.apk" "$OUT/aligned.apk"
 "$BT/apksigner" verify "$OUT/CarrotSend.apk"
 echo "완료: $(pwd)/$OUT/CarrotSend.apk"
+
+# 저장소의 apk/ 에 복사하고, 앱 안 업데이트 확인용 version.json 작성
+mkdir -p ../apk
+cp "$OUT/CarrotSend.apk" ../apk/CarrotSend.apk
+VC=$(sed -n 's/.*android:versionCode="\([0-9]*\)".*/\1/p' AndroidManifest.xml)
+VN=$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' AndroidManifest.xml)
+NOTES=$(cat release-notes.txt 2>/dev/null | head -c 500 | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read().strip(), ensure_ascii=False))')
+printf '{"versionCode": %s, "versionName": "%s", "notes": %s}\n' "$VC" "$VN" "${NOTES:-\"\"}" > ../apk/version.json
+echo "apk/version.json: $(cat ../apk/version.json)"

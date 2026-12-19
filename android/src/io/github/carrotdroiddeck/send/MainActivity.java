@@ -227,7 +227,7 @@ public class MainActivity extends Activity {
         setContentView(rootFrame);
         showGate();
         refresh();
-        handleShareIntent(getIntent());
+        if (!handleInstallStatus(getIntent())) handleShareIntent(getIntent());
     }
 
     void showGate() {
@@ -251,6 +251,7 @@ public class MainActivity extends Activity {
 
     TextView gateTitle, gateDetail, gateStep1, gateStep2, gateStep3;
     ProgressBar gateSpinner;
+    TextView gateBattery;
     Button gatePrimary, gateSecondary;
     Runnable gatePrimaryAction, gateSecondaryAction;
     long gateLaunchAt = 0;          // 마지막으로 '당근 켜기'를 요청한 시각
@@ -307,6 +308,10 @@ public class MainActivity extends Activity {
         gateSecondary.setOnClickListener(v -> { if (gateSecondaryAction != null) gateSecondaryAction.run(); });
         addFull(c, gateSecondary, 50, 10);
 
+        gateBattery = text("DroidDeck이 자꾸 꺼지면: 계속 켜 두기 설정", 14, ACCENT_BD, true);
+        gateBattery.setPadding(dp(12), dp(18), dp(12), 0);
+        gateBattery.setOnClickListener(v -> openDeckBatterySettings());
+        c.addView(gateBattery);
         TextView skip = text("기다리지 않고 들어가기", 14, SUB, false);
         skip.setPadding(dp(12), dp(18), dp(12), dp(8));
         skip.setOnClickListener(v -> enterApp());
@@ -752,6 +757,9 @@ public class MainActivity extends Activity {
         settingsRow(c, "하드웨어", "GPU 정보 · 그래픽 GPU", "hardware");
         sectionLabel(c, "DroidDeck");
         settingsRow(c, "DroidDeck 화면", "당근 창 크기 · 배율 · 자동 실행", "droiddeck");
+        settingsRow(c, "DroidDeck 계속 켜 두기", "배터리 제한 없음 · 데스크톱 바로 열기", "deck");
+        sectionLabel(c, "정보");
+        settingsRow(c, "앱 업데이트", "지금 버전 " + myVersionName() + " · 최신 버전으로 덮어 설치", "update");
         settingsListView = scrollPage(c);
         settingsFrame.addView(settingsListView);
 
@@ -853,6 +861,32 @@ public class MainActivity extends Activity {
             case "droiddeck":
                 buildDroidDeckSection(c);
                 break;
+            case "deck": {
+                LinearLayout k = card(c, "DroidDeck 계속 켜 두기");
+                k.addView(text("DroidDeck이 꺼지지 않으면 이 앱만 열어도 당근이 바로 켜져요.\nDroidDeck 배터리를 '제한 없음'으로 하고, 데스크톱을 연 채 홈 버튼으로 나가 두세요.", 14, DIM, false));
+                Button b1 = button("DroidDeck 배터리 설정 열기", ACCENT, Color.WHITE, 48);
+                b1.setOnClickListener(v -> openDeckBatterySettings());
+                addFull(k, b1, 48, 10);
+                LinearLayout k2 = card(c, "데스크톱 바로 열기 (실험)");
+                String saved = getSharedPreferences("app", MODE_PRIVATE).getString("deck_screen", null);
+                k2.addView(text("DroidDeck이 다른 앱에 열어 둔 화면 중에 데스크톱을 바로 여는 것이 있으면, '데스크톱 열기' 버튼을 안 눌러도 돼요. ★ 표시부터 하나씩 눌러 보세요.\n"
+                        + (saved == null ? "지금: 기본(DroidDeck 첫 화면)" : "지금: " + saved.replace(DROIDDECK_PACKAGE, "")), 14, DIM, false));
+                Button b2 = button("DroidDeck 화면 고르기", CARD, TEXT, 48);
+                b2.setOnClickListener(v -> chooseDeckDesktopScreen());
+                addFull(k2, b2, 48, 10);
+                Button b3 = button("기본으로 되돌리기", CARD, TEXT, 48);
+                b3.setOnClickListener(v -> { getSharedPreferences("app", MODE_PRIVATE).edit().remove("deck_screen").apply(); renderSection(); });
+                addFull(k2, b3, 48, 8);
+                break;
+            }
+            case "update": {
+                LinearLayout k = card(c, "앱 업데이트");
+                k.addView(text("지금 버전: " + myVersionName() + "\n앱을 켤 때마다 새 버전이 있는지 확인해요. 있으면 버튼 하나로 지금 앱 위에 덮어 설치돼요. (설정·원고는 그대로)", 14, DIM, false));
+                Button b = button("지금 업데이트 확인", ACCENT, Color.WHITE, 48);
+                b.setOnClickListener(v -> checkUpdate(false));
+                addFull(k, b, 48, 10);
+                break;
+            }
         }
         updateSettingsNotes();
     }
@@ -923,7 +957,9 @@ public class MainActivity extends Activity {
         else base = "고르면 바로 저장돼요. 당근에서 바꾼 값도 여기 그대로 보여요.";
         boolean showRestart = connected && !pendingKeys.isEmpty() && "running".equals(carrot);
         if (settingsListNote != null) { settingsListNote.setText(base); listRestartButton.setVisibility(showRestart ? View.VISIBLE : View.GONE); }
-        if (settingsNote != null && !"droiddeck".equals(currentSection)) { settingsNote.setText(base); restartButton.setVisibility(showRestart ? View.VISIBLE : View.GONE); }
+        boolean appSection = "droiddeck".equals(currentSection) || "deck".equals(currentSection) || "update".equals(currentSection);
+        if (settingsNote != null && appSection) { settingsNote.setText(""); restartButton.setVisibility(View.GONE); }
+        else if (settingsNote != null) { settingsNote.setText(base); restartButton.setVisibility(showRestart ? View.VISIBLE : View.GONE); }
         else if (restartButton != null) restartButton.setVisibility(View.GONE);
     }
 
@@ -1123,6 +1159,217 @@ public class MainActivity extends Activity {
         });
     }
 
+    // ------------------------------------------------------------------ 앱 업데이트 (기존 앱 위에 최신 버전 덮어 설치)
+
+    static final String VERSION_URL = "https://raw.githubusercontent.com/wlee41044-ux/carrot-droiddeck/main/apk/version.json";
+    static final String APK_URL = "https://raw.githubusercontent.com/wlee41044-ux/carrot-droiddeck/main/apk/CarrotSend.apk";
+    static final String ACTION_INSTALL_STATUS = "io.github.carrotdroiddeck.send.INSTALL_STATUS";
+    boolean updateChecked = false;
+    boolean updating = false;
+
+    int myVersionCode() {
+        try {
+            return (int) getPackageManager().getPackageInfo(getPackageName(), 0).getLongVersionCode();
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    String myVersionName() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception e) {
+            return "?";
+        }
+    }
+
+    /** quiet=true: 새 버전이 있을 때만 알림 */
+    void checkUpdate(boolean quiet) {
+        if (updating) return;
+        net.execute(() -> {
+            try {
+                HttpURLConnection c = (HttpURLConnection) new URL(VERSION_URL + "?t=" + System.currentTimeMillis()).openConnection();
+                c.setConnectTimeout(5000);
+                c.setReadTimeout(8000);
+                c.setUseCaches(false);
+                JSONObject j = readJson(c);
+                int latest = j.optInt("versionCode", 0);
+                String name = j.optString("versionName", "?");
+                String notes = j.optString("notes", "");
+                main.post(() -> {
+                    if (latest > myVersionCode()) {
+                        new AlertDialog.Builder(this)
+                                .setTitle("새 버전 " + name + " 이 있어요")
+                                .setMessage((notes.isEmpty() ? "" : notes + "\n\n") + "지금 버전: " + myVersionName() + "\n받아서 지금 앱 위에 덮어 설치할까요? (설정·원고는 그대로예요)")
+                                .setPositiveButton("업데이트", (d, w) -> downloadAndInstall())
+                                .setNegativeButton("나중에", null)
+                                .show();
+                    } else if (!quiet) {
+                        Toast.makeText(this, "최신 버전이에요 (" + myVersionName() + ")", Toast.LENGTH_SHORT).show();
+                    }
+                });
+            } catch (Exception e) {
+                if (!quiet) main.post(() -> Toast.makeText(this, "업데이트 확인 실패: " + e.getMessage(), Toast.LENGTH_LONG).show());
+            }
+        });
+    }
+
+    void downloadAndInstall() {
+        if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+            new AlertDialog.Builder(this)
+                    .setTitle("설치 허용이 필요해요")
+                    .setMessage("다음 화면에서 '이 출처 허용'을 켜고, 뒤로 돌아와 다시 '업데이트'를 눌러 주세요. (한 번만)")
+                    .setPositiveButton("설정 열기", (d, w) -> {
+                        try {
+                            startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getPackageName())));
+                        } catch (Exception e) {
+                            Toast.makeText(this, "설정을 열 수 없어요", Toast.LENGTH_LONG).show();
+                        }
+                    })
+                    .setNegativeButton("취소", null)
+                    .show();
+            return;
+        }
+        updating = true;
+        Toast.makeText(this, "최신 버전을 받는 중…", Toast.LENGTH_SHORT).show();
+        net.execute(() -> {
+            java.io.File f = new java.io.File(getCacheDir(), "update.apk");
+            try {
+                HttpURLConnection c = (HttpURLConnection) new URL(APK_URL + "?t=" + System.currentTimeMillis()).openConnection();
+                c.setConnectTimeout(8000);
+                c.setReadTimeout(30000);
+                c.setUseCaches(false);
+                if (c.getResponseCode() != 200) throw new Exception("HTTP " + c.getResponseCode());
+                try (InputStream in = c.getInputStream(); OutputStream out = new java.io.FileOutputStream(f)) {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                }
+                c.disconnect();
+                android.content.pm.PackageInfo pi = getPackageManager().getPackageArchiveInfo(f.getPath(), 0);
+                if (pi == null || !getPackageName().equals(pi.packageName)) throw new Exception("받은 파일이 이 앱이 아니에요");
+                if (pi.getLongVersionCode() <= myVersionCode()) throw new Exception("이미 최신 버전이에요");
+                android.content.pm.PackageInstaller pkg = getPackageManager().getPackageInstaller();
+                android.content.pm.PackageInstaller.SessionParams params =
+                        new android.content.pm.PackageInstaller.SessionParams(android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+                params.setAppPackageName(getPackageName());
+                int id = pkg.createSession(params);
+                try (android.content.pm.PackageInstaller.Session s = pkg.openSession(id)) {
+                    try (InputStream in = new java.io.FileInputStream(f); OutputStream out = s.openWrite("base.apk", 0, f.length())) {
+                        byte[] buf = new byte[65536];
+                        int n;
+                        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                        s.fsync(out);
+                    }
+                    Intent cb = new Intent(this, MainActivity.class).setAction(ACTION_INSTALL_STATUS);
+                    int flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? android.app.PendingIntent.FLAG_MUTABLE : 0);
+                    android.app.PendingIntent pi2 = android.app.PendingIntent.getActivity(this, 7, cb, flags);
+                    s.commit(pi2.getIntentSender());
+                }
+            } catch (Exception e) {
+                main.post(() -> { updating = false; Toast.makeText(this, "업데이트 실패: " + e.getMessage(), Toast.LENGTH_LONG).show(); });
+            }
+        });
+    }
+
+    @SuppressWarnings("deprecation")
+    boolean handleInstallStatus(Intent intent) {
+        if (intent == null || !ACTION_INSTALL_STATUS.equals(intent.getAction())) return false;
+        int st = intent.getIntExtra(android.content.pm.PackageInstaller.EXTRA_STATUS, -999);
+        if (st == android.content.pm.PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
+            if (confirm != null) {
+                confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(confirm);
+            }
+        } else if (st != android.content.pm.PackageInstaller.STATUS_SUCCESS) {
+            updating = false;
+            String msg = intent.getStringExtra(android.content.pm.PackageInstaller.EXTRA_STATUS_MESSAGE);
+            Toast.makeText(this, "업데이트 안 됨" + (msg == null ? "" : ": " + msg), Toast.LENGTH_LONG).show();
+        }
+        intent.setAction(Intent.ACTION_MAIN);
+        return true;
+    }
+
+    // ------------------------------------------------------------------ DroidDeck 백그라운드 유지 · 데스크톱 바로 열기
+
+    /** DroidDeck 앱 정보 화면 → 배터리 '제한 없음'으로 바꾸게 안내 */
+    void openDeckBatterySettings() {
+        new AlertDialog.Builder(this)
+                .setTitle("DroidDeck 계속 켜 두기")
+                .setMessage("안드로이드는 다른 앱을 대신 켜 둘 수 없게 막아 두었어요. 대신 DroidDeck이 꺼지지 않게 설정할 수 있어요.\n\n"
+                        + "다음 화면(DroidDeck 앱 정보)에서\n① 배터리 → '제한 없음'\n② (있으면) '사용하지 않을 때 앱 일시정지' 끄기\n\n"
+                        + "그리고 DroidDeck은 데스크톱을 연 채로 홈 버튼으로 나가 두세요. (뒤로 가기·최근 앱에서 닫기는 X)")
+                .setPositiveButton("DroidDeck 앱 정보 열기", (d, w) -> {
+                    try {
+                        startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + DROIDDECK_PACKAGE)));
+                    } catch (Exception e) {
+                        Toast.makeText(this, "설정을 열 수 없어요", Toast.LENGTH_LONG).show();
+                    }
+                })
+                .setNegativeButton("닫기", null)
+                .show();
+    }
+
+    /** DroidDeck이 다른 앱에 열어 둔 화면 목록 (데스크톱을 바로 여는 화면이 있는지 찾기) */
+    List<String> deckExportedActivities() {
+        List<String> out = new ArrayList<>();
+        try {
+            android.content.pm.PackageInfo pi = getPackageManager().getPackageInfo(DROIDDECK_PACKAGE, android.content.pm.PackageManager.GET_ACTIVITIES);
+            if (pi.activities != null) for (android.content.pm.ActivityInfo a : pi.activities) if (a.exported && a.enabled) out.add(a.name);
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    void chooseDeckDesktopScreen() {
+        List<String> acts = deckExportedActivities();
+        if (acts.isEmpty()) {
+            Toast.makeText(this, "DroidDeck에서 열 수 있는 화면을 찾지 못했어요.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        // 데스크톱/화면 관련 이름을 위로
+        Collections.sort(acts, (a, b) -> Boolean.compare(!looksLikeDesktop(a), !looksLikeDesktop(b)));
+        String[] labels = new String[acts.size()];
+        for (int k = 0; k < labels.length; k++) {
+            String n = acts.get(k);
+            labels[k] = (looksLikeDesktop(n) ? "★ " : "") + n.replace(DROIDDECK_PACKAGE, "");
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("DroidDeck 화면 고르기 (실험)")
+                .setItems(labels, (d, which) -> tryDeckScreen(acts.get(which)))
+                .setNegativeButton("닫기", null)
+                .setNeutralButton("목록 복사", (d, w) -> {
+                    android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    cm.setPrimaryClip(ClipData.newPlainText("droiddeck activities", android.text.TextUtils.join("\n", acts)));
+                    Toast.makeText(this, "복사했어요. 채팅에 붙여넣어 알려 주세요.", Toast.LENGTH_LONG).show();
+                })
+                .show();
+    }
+
+    static boolean looksLikeDesktop(String n) {
+        String l = n.toLowerCase(Locale.ROOT);
+        return l.contains("desktop") || l.contains("display") || l.contains("x11") || l.contains("session") || l.contains("vnc") || l.contains("termux");
+    }
+
+    void tryDeckScreen(String name) {
+        try {
+            Intent i = new Intent().setClassName(DROIDDECK_PACKAGE, name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            main.postDelayed(() -> new AlertDialog.Builder(this)
+                    .setTitle("데스크톱이 바로 열렸나요?")
+                    .setMessage(name.replace(DROIDDECK_PACKAGE, "") + "\n\n'예'를 고르면 앞으로 'DroidDeck 열기'가 이 화면으로 바로 갑니다.")
+                    .setPositiveButton("예, 이걸로", (d, w) -> {
+                        getSharedPreferences("app", MODE_PRIVATE).edit().putString("deck_screen", name).apply();
+                        Toast.makeText(this, "기억했어요", Toast.LENGTH_SHORT).show();
+                    })
+                    .setNegativeButton("아니요", null)
+                    .show(), 1500);
+        } catch (Exception e) {
+            Toast.makeText(this, "이 화면은 열 수 없어요: " + e.getClass().getSimpleName(), Toast.LENGTH_LONG).show();
+        }
+    }
+
     // ------------------------------------------------------------------ 도우미와 통신
 
     static JSONObject readJson(HttpURLConnection c) throws Exception {
@@ -1210,6 +1457,15 @@ public class MainActivity extends Activity {
     }
 
     void openDroidDeck() {
+        String screen = getSharedPreferences("app", MODE_PRIVATE).getString("deck_screen", null);
+        if (screen != null) {
+            try {
+                startActivity(new Intent().setClassName(DROIDDECK_PACKAGE, screen).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                return;
+            } catch (Exception e) {
+                getSharedPreferences("app", MODE_PRIVATE).edit().remove("deck_screen").apply();
+            }
+        }
         Intent launch = getPackageManager().getLaunchIntentForPackage(DROIDDECK_PACKAGE);
         if (launch == null) {
             Toast.makeText(this, "DroidDeck 앱을 찾지 못했어요. 설치 페이지를 엽니다.", Toast.LENGTH_LONG).show();
@@ -1346,13 +1602,14 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        handleShareIntent(intent);
+        if (!handleInstallStatus(intent)) handleShareIntent(intent);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         resumed = true;
+        if (!updateChecked) { updateChecked = true; checkUpdate(true); }
         main.removeCallbacks(pingLoop);
         pingLoop.run();
     }
