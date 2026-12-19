@@ -42,6 +42,13 @@ curl -fsSLo ~/carrot.sh https://raw.githubusercontent.com/wlee41044-ux/carrot-dr
 bash ~/carrot.sh
 ```
 
+### 바탕화면 아이콘으로 실행하기
+처음 실행에 성공하면 바탕화면과 앱 메뉴에 **당근망가번역기** 아이콘이 자동으로 생깁니다.
+(안 보이면 터미널에 `bash ~/carrot.sh shortcut` 입력)
+
+- 아이콘을 누르면 **터미널 창이 같이 열리고** 앱이 뜹니다. 터미널은 Claude 로그인 주소·오류를 보여 주는 창이니 닫지 마세요.
+- 처음 누를 때 "실행할까요?" / "신뢰하지 않는 실행 파일" 같은 질문이 나오면 **실행**(또는 **신뢰**)을 고르세요.
+
 > 처음 한 줄을 다시 붙여넣어도 괜찮습니다. 스크립트가 최신판으로 바뀌고 바로 실행됩니다.
 
 ---
@@ -103,6 +110,7 @@ bash ~/carrot.sh
 | `bash ~/carrot.sh reinstall` | 최신 버전으로 다시 설치 (작업 데이터는 유지) |
 | `bash ~/carrot.sh debug` | 아주 자세한 로그를 남기며 실행 (문제 신고용) |
 | `bash ~/carrot.sh login` | 앱에서 로그인 창이 안 뜰 때: 터미널에서 Claude 로그인 주소 받기 |
+| `bash ~/carrot.sh shortcut` | 바탕화면·앱 메뉴에 '당근망가번역기' 아이콘 만들기 |
 | `bash ~/carrot.sh url` | Claude 로그인 주소 다시 보기 |
 | `bash ~/carrot.sh log` | 마지막 실행 로그 끝부분 보기 |
 | `bash ~/carrot.sh download` | 설치 파일만 받기 (아래 방법 B용) |

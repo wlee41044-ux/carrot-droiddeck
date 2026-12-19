@@ -9,6 +9,7 @@
 #    bash carrot.sh debug      자세한 Proton 로그를 남기며 실행
 #    bash carrot.sh download   설치 파일만 받기 (~/carrot/CarrotSetup.exe, 방법 B용)
 #    bash carrot.sh login      Claude 로그인 주소를 직접 받아 보여 주기 (앱 로그인 창이 안 뜰 때)
+#    bash carrot.sh shortcut   바탕화면/앱 메뉴에 '당근망가번역기' 아이콘 만들기
 #    bash carrot.sh url        Claude 로그인 주소 다시 보기
 #    bash carrot.sh log        마지막 로그 파일 끝부분 보기
 #
@@ -57,6 +58,65 @@ fail() {
   exit 1
 }
 
+
+# ---------------------------------------------------------------- 바로가기
+# 바탕화면과 앱 메뉴에 .desktop 바로가기를 만듭니다. 누르면 터미널이 열리고 앱이 실행됩니다
+# (터미널을 같이 띄우는 이유: Claude 로그인 주소·오류 메시지를 보기 위해).
+make_shortcut() {
+  local self desk icon exec_line term="false" f
+  self=$(readlink -f "$0" 2>/dev/null || echo "$HOME/carrot.sh")
+  icon="$BASE/icon.ico"
+  if [ ! -s "$icon" ]; then
+    curl -fsSL -o "$icon" "https://raw.githubusercontent.com/$REPO/HEAD/build/icon.ico" 2>/dev/null || rm -f "$icon"
+  fi
+  # ICO 안의 가장 큰 PNG 이미지를 꺼내 icon.png로 사용 (KDE에서 확실히 보이도록)
+  if [ -s "$icon" ] && [ ! -s "$BASE/icon.png" ]; then
+    python3 -I - "$icon" "$BASE/icon.png" <<'PY' 2>/dev/null
+import struct, sys
+d = open(sys.argv[1], "rb").read()
+n = struct.unpack_from("<H", d, 4)[0]
+best = None
+for i in range(n):
+    w, h, _, _, _, _, size, off = struct.unpack_from("<BBBBHHII", d, 6 + 16 * i)
+    img = d[off:off + size]
+    if img[:8] == b"\x89PNG\r\n\x1a\n" and (best is None or size > len(best)):
+        best = img
+if best:
+    open(sys.argv[2], "wb").write(best)
+PY
+  fi
+  if [ -s "$BASE/icon.png" ]; then icon="$BASE/icon.png"
+  elif [ ! -s "$icon" ]; then icon="applications-graphics"; fi
+  if command -v konsole >/dev/null 2>&1; then
+    exec_line="konsole -p tabtitle=당근망가번역기 -e bash $self"
+  else
+    exec_line="bash $self"; term="true"
+  fi
+  desk=""
+  command -v xdg-user-dir >/dev/null 2>&1 && desk=$(xdg-user-dir DESKTOP 2>/dev/null)
+  [ -n "$desk" ] && [ "$desk" != "$HOME" ] || desk="$HOME/Desktop"
+  [ -d "$HOME/바탕화면" ] && [ ! -d "$desk" ] && desk="$HOME/바탕화면"
+  mkdir -p "$desk" "$HOME/.local/share/applications"
+  for f in "$desk/carrot-manga-translator.desktop" "$HOME/.local/share/applications/carrot-manga-translator.desktop"; do
+    cat > "$f" <<DESK
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=당근망가번역기
+Comment=DroidDeck에서 당근망가번역기 실행 (carrot.sh)
+Exec=$exec_line
+Icon=$icon
+Terminal=$term
+Categories=Graphics;
+StartupNotify=true
+DESK
+    chmod +x "$f"
+    command -v gio >/dev/null 2>&1 && gio set "$f" metadata::trusted true 2>/dev/null
+  done
+  command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$HOME/.local/share/applications" 2>/dev/null
+  SHORTCUT_PATH="$desk/carrot-manga-translator.desktop"
+}
+
 case "$MODE" in
   url)
     if [ -s "$URLFILE" ]; then say "Claude 로그인 주소:"; say ""; cat "$URLFILE"; say ""
@@ -67,8 +127,17 @@ case "$MODE" in
       say "== $(readlink "$LOGDIR/latest.log") (마지막 60줄) =="; tail -n 60 "$LOGDIR/latest.log"
     else say "아직 로그가 없습니다."; fi
     exit 0 ;;
+  shortcut)
+    make_shortcut
+    say "바로가기를 만들었습니다:"
+    say "  바탕화면: $SHORTCUT_PATH"
+    say "  앱 메뉴:  $HOME/.local/share/applications/carrot-manga-translator.desktop"
+    say ""
+    say "바탕화면의 '당근망가번역기' 아이콘을 누르면 실행됩니다."
+    say "(처음 누를 때 '실행할까요?/신뢰' 질문이 나오면 '실행' 또는 '신뢰'를 고르세요.)"
+    exit 0 ;;
   run|doctor|reinstall|debug|download|login) ;;
-  *) say "알 수 없는 명령: $MODE  (run / doctor / reinstall / debug / download / login / url / log)"; exit 1 ;;
+  *) say "알 수 없는 명령: $MODE  (run / doctor / reinstall / debug / download / login / shortcut / url / log)"; exit 1 ;;
 esac
 
 # 이후 모든 출력은 화면 + 로그 파일에 동시에 기록
@@ -412,6 +481,10 @@ fi
 
 # =====================================================================
 step "당근망가번역기 실행 (첫 실행은 1~3분 걸릴 수 있어요)"
+# 바탕화면 바로가기가 없으면 한 번 만들어 둠
+if [ ! -e "$HOME/.local/share/applications/carrot-manga-translator.desktop" ]; then
+  make_shortcut >/dev/null 2>&1 && ok "바탕화면에 '당근망가번역기' 아이콘을 만들었습니다. 다음부터는 아이콘을 눌러 실행하세요."
+fi
 # =====================================================================
 # Electron(크롬 기반) 앱을 Wine/Proton에서 띄우기 위한 옵션
 #  --no-sandbox                Wine에는 크롬 샌드박스가 없음
