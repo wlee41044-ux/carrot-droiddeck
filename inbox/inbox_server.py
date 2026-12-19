@@ -22,7 +22,7 @@ import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-VERSION = 7
+VERSION = 8
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 INBOX = os.path.abspath(ARGS[0] if ARGS else "./CarrotInbox")
 PORT = int(ARGS[1]) if len(ARGS) > 1 else 38517
@@ -206,12 +206,14 @@ def login_info():
         if time.time() - st.st_mtime > 15 * 60:
             return None
         with open(LOGIN_FILE, encoding="utf-8", errors="replace") as f:
-            url = f.read().strip().splitlines()[0].strip()
+            lines = f.read().strip().splitlines()
+        url = lines[0].strip()
+        handed = len(lines) > 1 and lines[1].strip() == "dd"
     except (OSError, IndexError):
         return None
     if not re.match(r"^https?://", url) or len(url) > 4096:
         return None
-    return {"url": url, "at": int(st.st_mtime)}
+    return {"url": url, "at": int(st.st_mtime), "handed": handed}
 
 
 def deck_ready():

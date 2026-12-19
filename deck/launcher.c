@@ -225,6 +225,43 @@ static void run_game_prep(const wchar_t *base, wchar_t info[3][1024]) {
 }
 
 /* 명령줄에서 첫 인자(실행 파일 이름)를 건너뛴 나머지 */
+static const wchar_t *rest_args(const wchar_t *cl);
+
+/* 로그인 창 열기: BROWSER 환경 변수로 불렸을 때 (CarrotLauncher.exe https://...)
+ * 1) 폰 앱 우편함(carrot-app-login.txt)에 주소를 적고  2) 리눅스 쪽 xdg-open 도우미 → DroidDeck → 폰 브라우저 */
+static int open_url_mode(const wchar_t *base, const wchar_t *arg) {
+    static wchar_t url[8192];
+    while (*arg == L' ' || *arg == L'"') arg++;
+    _snwprintf(url, 8192, L"%ls", arg);
+    wchar_t *e = url + wcslen(url);
+    while (e > url && (e[-1] == L' ' || e[-1] == L'"' || e[-1] == L'\r' || e[-1] == L'\n')) *--e = 0;
+    for (wchar_t *q = url; *q; q++) if (*q == L'"' || *q < 32) return 1;   /* 이상한 주소는 무시 */
+    logw(L"로그인 창 열기 요청");
+    wchar_t box[MAX_PATH * 2];
+    _snwprintf(box, MAX_PATH * 2, L"%ls\\carrot-app-login.txt", base);
+    if (file_exists(box)) {
+        static char u8[16384], line[16500];
+        WideCharToMultiByte(CP_UTF8, 0, url, -1, u8, sizeof(u8), NULL, NULL);
+        FILETIME ft;
+        GetSystemTimeAsFileTime(&ft);
+        unsigned long long t = (((unsigned long long)ft.dwHighDateTime << 32) | ft.dwLowDateTime) / 10000000ULL - 11644473600ULL;
+        int n = snprintf(line, sizeof(line), "%llu %s\n", t, u8);
+        HANDLE f = CreateFileW(box, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
+        if (f != INVALID_HANDLE_VALUE) { DWORD w; WriteFile(f, line, (DWORD)n, &w, NULL); CloseHandle(f); }
+    }
+    wchar_t info_path[MAX_PATH * 2];
+    _snwprintf(info_path, MAX_PATH * 2, L"%ls\\carrot-linux.txt", base);
+    static wchar_t info[3][1024];
+    read_lines(info_path, info);
+    if (!safe_unix(info[1]) || !safe_unix(info[2])) { logw(L"  carrot-linux.txt 없음 → 앱의 '로그인 창 열기'로"); return 0; }
+    static wchar_t c1[16384], c2[16384];
+    _snwprintf(c1, 16384, L"/usr/bin/env HOME=%ls PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin %ls \"%ls\"", info[1], info[2], url);
+    if (spawn(NULL, c1, base, L"  브라우저 도우미 방법1")) return 0;
+    _snwprintf(c2, 16384, L"Z:\\usr\\bin\\env HOME=%ls PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin %ls \"%ls\"", info[1], info[2], url);
+    spawn(L"Z:\\usr\\bin\\env", c2, base, L"  브라우저 도우미 방법2");
+    return 0;
+}
+
 static const wchar_t *rest_args(const wchar_t *cl) {
     const wchar_t *p = cl;
     if (*p == L'"') { p++; while (*p && *p != L'"') p++; if (*p) p++; }
@@ -249,8 +286,19 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 
     wchar_t logp[MAX_PATH * 2];
     _snwprintf(logp, MAX_PATH * 2, L"%ls\\launcher-log.txt", base);
+    {   /* CarrotLauncher.exe https://... → 로그인 창 열기만 하고 끝 */
+        const wchar_t *ra = rest_args(GetCommandLineW());
+        const wchar_t *u = ra;
+        while (*u == L'"') u++;
+        if (!_wcsnicmp(u, L"https://", 8) || !_wcsnicmp(u, L"http://", 7)) {
+            logf = _wfopen(logp, L"a");
+            int r = open_url_mode(base, ra);
+            if (logf) fclose(logf);
+            return r;
+        }
+    }
     logf = _wfopen(logp, L"w");
-    logw(L"당근 실행기 v6 시작: %ls%ls", self_path, chained ? L" (최신 실행기로 넘겨받음)" : L"");
+    logw(L"당근 실행기 v7 시작: %ls%ls", self_path, chained ? L" (최신 실행기로 넘겨받음)" : L"");
 
     wchar_t info_path[MAX_PATH * 2];
     _snwprintf(info_path, MAX_PATH * 2, L"%ls\\carrot-linux.txt", base);
@@ -305,13 +353,15 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
         logw(L"-app.exe 없음 → 설치된 당근 사용: %ls (데이터 %ls)", real, root);
         if (GetFileAttributesW(real) == INVALID_FILE_ATTRIBUTES) {
             logw(L"설치된 당근도 없음");
-            MessageBoxW(NULL, L"당근 프로그램을 찾지 못했습니다.\n\n폰에서 '당근만화번역기' 앱을 열면 앱이 알아서 고쳐요.\n(처음 한 번: 당근 폴더 [이 폴더 사용] → [허용])",
+            MessageBoxW(NULL, L"당근 프로그램을 찾지 못했습니다.\n\n폰에서 '당근만화번역기' 앱을 열면 앱이 알아서 고쳐요.\n(처음 한 번: 모든 파일 접근 허용 스위치 켜기)",
                         L"당근망가번역기", MB_ICONERROR);
             return 1;
         }
     }
 
     set_browser(info[2]);
+    /* Claude·Codex 로그인: 브라우저를 열 때 BROWSER 를 보는 프로그램은 이 실행기로 → 폰 브라우저 */
+    SetEnvironmentVariableW(L"BROWSER", self_path);
     wchar_t restart_flag[MAX_PATH * 2];
     _snwprintf(restart_flag, MAX_PATH * 2, L"%ls\\.carrot-restart", base);
     DeleteFileW(restart_flag);

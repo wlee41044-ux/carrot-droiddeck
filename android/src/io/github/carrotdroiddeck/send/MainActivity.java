@@ -861,9 +861,64 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** '다른 앱 위에 표시': 당근이 켜지면 이 앱으로 자동 복귀·로그인 창 자동 열기에 필요 (안드로이드 규칙) */
+    boolean canOverlay() {
+        return Build.VERSION.SDK_INT < 23 || android.provider.Settings.canDrawOverlays(this);
+    }
+
+    boolean waitingOverlay = false;
+
+    void openOverlaySettings() {
+        getSharedPreferences("app", MODE_PRIVATE).edit().putBoolean("overlay_asked", true).apply();
+        waitingOverlay = true;
+        try {
+            startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName())));
+            Toast.makeText(this, "'다른 앱 위에 표시' 를 켜고 뒤로 가기를 누르세요", Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            waitingOverlay = false;
+            runAfterDeckTree();
+        }
+    }
+
+    void onOverlayReturn() {
+        waitingOverlay = false;
+        Toast.makeText(this, canOverlay() ? "좋아요! 이제 당근이 켜지면 이 앱으로 알아서 돌아와요." : "괜찮아요. 당근이 켜지면 홈 버튼으로 이 앱에 돌아오면 돼요.", Toast.LENGTH_LONG).show();
+        runAfterDeckTree();
+    }
+
+    /** 처음 한 번만: 필요한 허용 두 가지를 차례로 (이미 했거나 물어본 건 건너뜀) */
+    boolean needPermAsk() {
+        android.content.SharedPreferences p = getSharedPreferences("app", MODE_PRIVATE);
+        return needDeckFolderAsk() || (!canOverlay() && !p.getBoolean("overlay_asked", false));
+    }
+
+    void askPerms(Runnable after) {
+        if (needDeckFolderAsk()) { askDeckFolder(after); return; }
+        afterDeckTree = after;
+        new AlertDialog.Builder(this)
+                .setTitle("한 가지만 켜 주세요")
+                .setMessage("'다른 앱 위에 표시' 를 켜 두면, 당근이 켜진 게 확인되는 순간 이 앱으로 자동으로 돌아오고, "
+                        + "Claude·Codex 로그인 창도 알아서 열어 줘요.\n\n다음 화면에서 스위치를 켜고 뒤로 가기만 누르세요.")
+                .setPositiveButton("켜러 가기", (d, w) -> openOverlaySettings())
+                .setNegativeButton("나중에", (d, w) -> {
+                    getSharedPreferences("app", MODE_PRIVATE).edit().putBoolean("overlay_asked", true).apply();
+                    runAfterDeckTree();
+                })
+                .setCancelable(false)
+                .show();
+    }
+
     /** 허용 화면에서 돌아왔을 때 (onResume) */
     void onAllFilesReturn() {
         waitingAllFiles = false;
+        // 이어서 '다른 앱 위에 표시' 도 (설명 창 없이 바로 — 첫 창에서 같이 설명함)
+        Runnable next = afterDeckTree;
+        if (!canOverlay() && !getSharedPreferences("app", MODE_PRIVATE).getBoolean("overlay_asked", false)) {
+            if (allFiles()) net.execute(this::repairDeckFolder);
+            afterDeckTree = next;
+            openOverlaySettings();
+            return;
+        }
         if (!allFiles()) {
             Toast.makeText(this, "허용이 안 됐어요. 나중에 설정 → DroidDeck 게임으로 바로 실행 → 폴더 허용하기 에서 할 수 있어요.", Toast.LENGTH_LONG).show();
             runAfterDeckTree();
@@ -891,7 +946,8 @@ public class MainActivity extends Activity {
                 .setTitle("한 번만 허용해 주세요")
                 .setMessage("이 앱이 폰 저장소의 당근 폴더(Download › CarrotMangaTranslator)를 고칠 수 있게 허용하면, "
                         + "앞으로 'exe 가 없습니다' 같은 오류를 앱이 알아서 고쳐요. 터미널이 필요 없어요.\n\n"
-                        + "다음 화면에서 [모든 파일 접근 허용] 스위치를 켜고 뒤로 가기만 누르세요.\n"
+                        + "다음 화면에서 [모든 파일 접근 허용] 스위치를 켜고 뒤로 가기.\n"
+                        + (canOverlay() ? "" : "이어서 [다른 앱 위에 표시] 도 켜고 뒤로 가기 → 당근이 켜지면 이 앱으로 자동으로 돌아와요.\n")
                         + "(이 앱은 당근 폴더만 고쳐요. 다른 파일은 건드리지 않아요.)")
                 .setPositiveButton("허용하러 가기", (d, w) -> openAllFilesSettings())
                 .setNegativeButton("나중에", (d, w) -> {
@@ -1100,6 +1156,80 @@ public class MainActivity extends Activity {
         }
     }
 
+
+    // ------------------------------------------------------------------ 이 앱이 뒤에 있을 때 지켜보기
+    // DroidDeck(당근)이 앞에 있을 때도 도우미에게 물어봐서
+    //  ① 당근이 켜진 게 확인되면 → 이 앱을 앞으로 (자동 복귀)
+    //  ② 당근이 로그인 창을 열었는데 DroidDeck이 못 열었으면 → 폰 브라우저로 바로 열기
+    // (뒤에 있는 앱이 화면을 띄우는 건 '다른 앱 위에 표시' 허용이 있을 때만 됨)
+    volatile long watchUntil = 0;
+    volatile boolean returnWhenRunning = false;
+    boolean noReturnOnce = false;
+    Thread watcher;
+
+    void startBgWatch(boolean returnWhenUp) {
+        returnWhenRunning = returnWhenUp;
+        watchUntil = System.currentTimeMillis() + 45 * 60 * 1000L;
+        if (watcher != null && watcher.isAlive()) return;
+        watcher = new Thread(() -> {
+            while (System.currentTimeMillis() < watchUntil && !isFinishing()) {
+                try { Thread.sleep(1500); } catch (InterruptedException e) { return; }
+                if (resumed) continue;
+                try { bgTick(); } catch (Exception ignored) { }
+            }
+        }, "bg-watch");
+        watcher.setDaemon(true);
+        watcher.start();
+    }
+
+    JSONObject pingOnce() {
+        try {
+            HttpURLConnection c = (HttpURLConnection) new URL(SERVER + "/ping").openConnection();
+            c.setConnectTimeout(1200);
+            c.setReadTimeout(4000);
+            JSONObject r = readJson(c);
+            return "carrot-droiddeck-inbox".equals(r.optString("app")) ? r : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    void bgTick() {
+        JSONObject j = pingOnce();
+        JSONObject login = j != null ? j.optJSONObject("login") : null;
+        if (login == null) login = readLoginMailbox();
+        android.content.SharedPreferences p = getSharedPreferences("app", MODE_PRIVATE);
+        if (login != null && canOverlay()) {
+            long at = login.optLong("at", 0);
+            String url = login.optString("url", null);
+            if (url != null && at > p.getLong("login_auto", 0) && at > p.getLong("login_seen", 0)) {
+                // DroidDeck에 맡긴 경우엔 조금 기다렸다가도 앞에 브라우저가 없을 수 있지만, 두 번 열지 않게 맡긴 건 건너뜀
+                p.edit().putLong("login_auto", at).apply();
+                if (!login.optBoolean("handed", false)) {
+                    main.post(() -> {
+                        try {
+                            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                            p.edit().putLong("login_seen", at).apply();
+                        } catch (Exception ignored) { }
+                    });
+                    return;
+                }
+            }
+        }
+        if (returnWhenRunning && j != null && "running".equals(j.optString("carrot"))) {
+            returnWhenRunning = false;
+            // 당근 창이 뜰 시간을 조금 주고 복귀
+            try { Thread.sleep(2500); } catch (InterruptedException ignored) { }
+            main.post(() -> {
+                if (resumed) return;
+                try {
+                    startActivity(new Intent(this, MainActivity.class)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+                } catch (Exception ignored) { }
+            });
+        }
+    }
+
     /** 우편함 파일들을 미리 만들어 둠 (carrot.sh 는 파일이 있을 때만 씀) */
     void ensureMailboxes() {
         net.execute(() -> {
@@ -1116,12 +1246,12 @@ public class MainActivity extends Activity {
             String t = readUri(u);
             if (t == null) return null;
             t = t.trim();
-            int sp = t.indexOf(' ');
-            if (sp <= 0) return null;
-            long at = Long.parseLong(t.substring(0, sp).trim());
-            String url = t.substring(sp + 1).trim();
+            String[] parts = t.split("\\s+");
+            if (parts.length < 2) return null;
+            long at = Long.parseLong(parts[0]);
+            String url = parts[1];
             if (!url.matches("^https?://\\S+$") || System.currentTimeMillis() / 1000 - at > 15 * 60) return null;
-            return new JSONObject().put("url", url).put("at", at);
+            return new JSONObject().put("url", url).put("at", at).put("handed", parts.length > 2 && "dd".equals(parts[2]));
         } catch (Exception e) {
             return null;
         }
@@ -1378,7 +1508,7 @@ public class MainActivity extends Activity {
                 break;
             case "translation":
                 optionGroup(c, "번역 엔진", "modelProvider", PROVIDERS, false);
-                infoCard(c, "로그인", "Claude Code·Codex 로그인과 API 키 입력은 보안상 당근 화면에서 해요.\nClaude 로그인 창이 안 뜨면 홈 → 도움말의 '로그인 명령 복사'를 쓰세요.", "당근 화면 열기");
+                infoCard(c, "로그인", "Claude Code·Codex 로그인은 당근 화면에서 해요.\n① 아래 '당근 화면 열기' → ② 당근 설정의 로그인 버튼 → ③ 폰 브라우저가 열리면 로그인 → ④ 이 앱으로 돌아오기\n브라우저가 안 열리면 이 앱 홈에 '🔑 로그인 창 열기' 가 떠요.", "당근 화면 열기");
                 optionGroup(c, "원문 언어", "translation.sourceLanguage", SOURCE_LANGS, true);
                 optionGroup(c, "번역 언어", "translation.targetLanguage", TARGET_LANGS, true);
                 break;
@@ -1746,7 +1876,7 @@ public class MainActivity extends Activity {
     /** DroidDeck이 당근(추가한 게임)을 바로 실행. 이미 실행 중이면 그 화면으로 돌아감 */
     boolean openDeckLink() {
         // 실행 전에 폰 저장소의 당근 폴더(실행기 등)를 먼저 고침. 권한이 없으면 한 번만 물어봄
-        if (needDeckFolderAsk()) { askDeckFolder(this::openDeckLinkNow); return true; }
+        if (needPermAsk()) { askPerms(this::openDeckLinkNow); return true; }
         if (canFixDeck()) {
             net.execute(() -> {
                 String fixed = repairDeckFolder();
@@ -1773,6 +1903,10 @@ public class MainActivity extends Activity {
             }
             startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             deckLinkOpenedAt = System.currentTimeMillis();
+            // 당근이 꺼져 있었으면: 켜진 게 확인되는 순간 이 앱으로 자동 복귀
+            boolean wasRunning = connected && "running".equals(carrot);
+            startBgWatch(!wasRunning && !noReturnOnce);
+            noReturnOnce = false;
             return true;
         } catch (Exception e) {
             Toast.makeText(this, "DroidDeck에서 링크를 열지 못했어요: " + e.getClass().getSimpleName(), Toast.LENGTH_LONG).show();
@@ -2269,7 +2403,8 @@ public class MainActivity extends Activity {
         android.content.SharedPreferences p = getSharedPreferences("app", MODE_PRIVATE);
         String last = p.getString("last_session", "");
         boolean recent = System.currentTimeMillis() - p.getLong("last_session_at", 0) < 6 * 3600 * 1000L;
-        if ((!recent || "game".equals(last)) && deckDirect() && openDeckLink()) return;
+        boolean desktopAlive = connected && "desktop".equals(helperSession);
+        if (!desktopAlive && deckDirect() && openDeckLink()) return;
         Intent launch = getPackageManager().getLaunchIntentForPackage(DROIDDECK_PACKAGE);
         if (launch != null) {
             try { startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); return; } catch (Exception ignored) { }
@@ -2279,7 +2414,8 @@ public class MainActivity extends Activity {
 
     void openDroidDeck() {
         // 게임 방식으로 켜져 있으면 데스크톱 대신 그 당근 화면으로
-        if (connected && "game".equals(helperSession) && deckDirect() && openDeckLink()) return;
+        // 게임 방식이면(데스크톱 세션이 지금 살아 있는 게 아니면) 당근 게임을 바로 켬 → DroidDeck 첫 화면에서 헤매지 않게
+        if (!(connected && "desktop".equals(helperSession)) && deckDirect()) { noReturnOnce = true; if (openDeckLink()) return; }
         String screen = getSharedPreferences("app", MODE_PRIVATE).getString("deck_screen", null);
         if (screen != null) {
             try {
@@ -2437,6 +2573,7 @@ public class MainActivity extends Activity {
         main.removeCallbacks(pingLoop);
         pingLoop.run();
         if (waitingAllFiles) onAllFilesReturn();
+        else if (waitingOverlay) onOverlayReturn();
         else if (canFixDeck()) net.execute(() -> {
             String f = repairDeckFolder();
             if (f != null) main.post(() -> Toast.makeText(this, f, Toast.LENGTH_SHORT).show());

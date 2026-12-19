@@ -150,7 +150,7 @@ inbox_env() {  # 도우미(inbox_server.py)에 넘기는 값
       CARROT_DATA="$APP_DIR/data" CARROT_APP_EXE="$APP_EXE" CARROT_PENDING="$PENDING_SETTINGS" CARROT_LOGDIR="$LOGDIR" \
       CARROT_DECK_DIR="$DECK_DIR" CARROT_SESSION="${CARROT_SESSION:-desktop}" CARROT_LOGIN_FILE="$URLFILE" "$@"
 }
-HELPER_VERSION=7
+HELPER_VERSION=8
 # 이 스크립트 자동 업데이트: 새 파일로 바꿔치기(mv)만 하므로 지금 실행 중인 것은 그대로, 다음 실행부터 새 버전
 self_update() {
   local tmp="$SELF_PATH.new"
@@ -201,12 +201,16 @@ write_open_shim() {
 cat > "$BIN/xdg-open" <<'SHIM'
 #!/usr/bin/env bash
 url="$1"
-printf '%s\n' "$url" > "$HOME/carrot/login-url.txt"
 # 폰 앱 우편함: 앱이 만든 파일에 적어 두면, DroidDeck이 일시 중지돼 있어도 앱이 읽어서 '로그인 창 열기'를 띄움
+# 세 번째 칸 dd = DroidDeck에 브라우저 열기를 맡김 (앱이 또 열지 않게)
 box="$HOME/Storage/Download/CarrotMangaTranslator/carrot-app-login.txt"
-[ -f "$box" ] && printf '%s %s\n' "$(date +%s)" "$url" > "$box" 2>/dev/null
+note() {
+  printf '%s\n%s\n' "$url" "$1" > "$HOME/carrot/login-url.txt"
+  [ -f "$box" ] && printf '%s %s %s\n' "$(date +%s)" "$url" "$1" > "$box" 2>/dev/null
+}
+note -
 case "$url" in http://*|https://*)
-  if [ -x /usr/local/bin/droiddeck-open-url ] && /usr/local/bin/droiddeck-open-url "$url" >/dev/null 2>&1; then exit 0; fi ;;
+  if [ -x /usr/local/bin/droiddeck-open-url ] && /usr/local/bin/droiddeck-open-url "$url" >/dev/null 2>&1; then note dd; exit 0; fi ;;
 esac
 msg="
 ************************************************************
@@ -250,7 +254,7 @@ kill_all_carrot() {
 # DroidDeck은 '게임 추가'로 고른 .exe를 자체 Proton으로 데스크톱 없이 실행하고, droiddeck://game/<번호> 링크로 바깥 앱에서도 켤 수 있음.
 # DroidDeck의 exe 선택 창은 폰 저장소만 보여 주므로, 앱 프로그램만 폰 저장소에 복사하고 데이터는 리눅스 안 그대로 Z: 경로로 가리킴.
 DECK_OPTIONS="--no-sandbox --disable-gpu --disable-gpu-compositing --disable-gpu-sandbox --carrot-renderer-recovery"
-DECK_LAUNCHER_VERSION=6   # deck/launcher.c 를 바꾸면 올림 (사본 다시 만듦)
+DECK_LAUNCHER_VERSION=7   # deck/launcher.c 를 바꾸면 올림 (사본 다시 만듦)
 deck_stamp() { stat -c '%s.%Y' "$APP_DIR/$APP_EXE_NAME" "$APP_DIR/resources/app.asar" 2>/dev/null | tr '\n' ' '; }
 # 실행기: 남은 데이터 락을 치우고 당근(CarrotMangaTranslator-app.exe)을 옵션과 함께 실행 (deck/launcher.c)
 get_deck_launcher() {
