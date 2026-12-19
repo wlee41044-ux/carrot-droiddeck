@@ -22,7 +22,7 @@ import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-VERSION = 11
+VERSION = 12
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 INBOX = os.path.abspath(ARGS[0] if ARGS else "./CarrotInbox")
 PORT = int(ARGS[1]) if len(ARGS) > 1 else 38517
@@ -669,8 +669,8 @@ def remote_why():
     try:
         cdp_main_target()
         return "ok"
-    except CarrotNotReady:
-        return "당근 화면이 뜨는 중"
+    except CarrotNotReady as e:
+        return "당근 화면이 뜨는 중 " + str(e).replace("당근 화면이 아직 뜨는 중이에요", "").strip()
     except Exception as e:
         return "확인 실패: %s" % str(e)[:80]
 
@@ -777,18 +777,25 @@ def cdp_main_target():
             last = e
     if targets is None:
         raise CarrotNotReady("당근 조종 통로가 아직 대답하지 않아요: %s" % last)
-    pages = [t for t in targets if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
-    # 지난번 화면 → index.html 화면 → 나머지 순서로 확인
-    pages.sort(key=lambda t: (t.get("id") != _main_target[0], "index.html" not in t.get("url", "")))
+    pages = [t for t in targets if t.get("webSocketDebuggerUrl") and t.get("type") in ("page", "webview", "other", "app")]
+    # 지난번 화면 → index.html 화면 → page → 나머지 순서로 확인
+    pages.sort(key=lambda t: (t.get("id") != _main_target[0], "index.html" not in t.get("url", ""), t.get("type") != "page"))
+    notes = []
     for t in pages:
+        name = "%s:%s" % (t.get("type"), (t.get("url") or "")[-28:])
         try:
-            r = _ws_eval(t, "typeof window.mangaApi === 'object' && !!window.mangaApi && typeof window.mangaApi.startPageWorkflow === 'function'", 5)
-            if r.get("result", {}).get("value") is True:
+            r = _ws_eval(t, "[typeof window.mangaApi, window.mangaApi ? typeof window.mangaApi.startPageWorkflow : '-', document.readyState].join('/')", 5)
+            if "exceptionDetails" in r:
+                notes.append(name + "=오류")
+                continue
+            v = str(r.get("result", {}).get("value"))
+            if v.startswith("object/function"):
                 _main_target[0] = t.get("id")
                 return t
-        except Exception:
-            continue
-    raise CarrotNotReady("당근 화면이 아직 뜨는 중이에요")
+            notes.append(name + "=" + v)
+        except Exception as e:
+            notes.append(name + "=" + type(e).__name__ + ":" + str(e)[:60])
+    raise CarrotNotReady("당근 화면이 아직 뜨는 중이에요 [창 %d개/%d] %s" % (len(pages), len(targets), "; ".join(notes)[:300]))
 
 
 def cdp_eval(expression, timeout=60):
@@ -1047,7 +1054,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"ok": True, "app": "carrot-droiddeck-inbox", "version": VERSION, "inbox": INBOX_WIN,
                                         "carrot": carrot_state(), "installed": installed(), "progress": progress_text(), "deck": deck_ready(),
                                         "canLaunch": bool(SCRIPT) and os.path.isfile(SCRIPT), "session": SESSION,
-                                        "login": login_info(), "remote": remote_why_cached() == "ok", "remote_loading": remote_why_cached() == "당근 화면이 뜨는 중", "remote_why": remote_why_cached(),
+                                        "login": login_info(), "remote": remote_why_cached() == "ok", "remote_loading": remote_why_cached().startswith("당근 화면이 뜨는 중") or remote_why_cached().startswith("통로"), "remote_why": remote_why_cached(),
                                         "jobs": remote_status()})
         if url.path == "/settings":
             return self.send_json(200, settings_json())

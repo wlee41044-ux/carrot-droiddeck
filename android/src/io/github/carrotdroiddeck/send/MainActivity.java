@@ -1569,6 +1569,12 @@ public class MainActivity extends Activity {
             TextView w = text("당근 화면이 뜨는 중이에요. 다 뜨면 기다리던 원고를 바로 시작해요. (폰에서는 몇 분 걸릴 수 있어요)", 13, DIM, false);
             w.setPadding(0, dp(6), 0, 0);
             jobsBox.addView(w);
+            if (remoteWhy.length() > "당근 화면이 뜨는 중".length() + 2) {
+                TextView why = text("자세히: " + remoteWhy, 11, SUB, false);
+                why.setTextIsSelectable(true);
+                why.setPadding(0, dp(4), 0, 0);
+                jobsBox.addView(why);
+            }
         } else if (connected && "running".equals(carrot) && !remoteReady && queuedJobs.length() > 0) {
             TextView w = text("지금 켜진 당근은 폰 번역 연결이 없어요. DroidDeck에서 당근을 완전히 끄고(세션 종료) 이 앱의 '당근 열기'로 다시 켜 주세요. 기다리던 원고는 그때 자동으로 시작돼요.", 13, ACCENT_BD, false);
             w.setPadding(0, dp(6), 0, 0);
