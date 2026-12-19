@@ -246,7 +246,7 @@ kill_all_carrot() {
 # DroidDeck은 '게임 추가'로 고른 .exe를 자체 Proton으로 데스크톱 없이 실행하고, droiddeck://game/<번호> 링크로 바깥 앱에서도 켤 수 있음.
 # DroidDeck의 exe 선택 창은 폰 저장소만 보여 주므로, 앱 프로그램만 폰 저장소에 복사하고 데이터는 리눅스 안 그대로 Z: 경로로 가리킴.
 DECK_OPTIONS="--no-sandbox --disable-gpu --disable-gpu-compositing --disable-gpu-sandbox --carrot-renderer-recovery"
-DECK_LAUNCHER_VERSION=4   # deck/launcher.c 를 바꾸면 올림 (사본 다시 만듦)
+DECK_LAUNCHER_VERSION=5   # deck/launcher.c 를 바꾸면 올림 (사본 다시 만듦)
 deck_stamp() { stat -c '%s.%Y' "$APP_DIR/$APP_EXE_NAME" "$APP_DIR/resources/app.asar" 2>/dev/null | tr '\n' ' '; }
 # 실행기: 남은 데이터 락을 치우고 당근(CarrotMangaTranslator-app.exe)을 옵션과 함께 실행 (deck/launcher.c)
 get_deck_launcher() {
@@ -257,6 +257,10 @@ get_deck_launcher() {
   rm -f "$f.new"
   [ -s "$f" ]
 }
+# 파일 바꿔치기 (실행 중인 exe 를 덮어쓰면 그 프로그램이 죽을 수 있어서, 새 파일로 만든 뒤 이름만 바꿈)
+swap_in() { cmp -s "$1" "$2" && return 0; cp -f "$1" "$2.new" && mv -f "$2.new" "$2"; }
+# 폰 저장소의 실행기는 리눅스 쪽 ~/carrot/bin/CarrotLauncher.exe(최신)에 일을 넘김 → 이 파일만 바꾸면 업데이트됨
+install_bin_launcher() { get_deck_launcher && swap_in "$BIN/CarrotLauncher-$DECK_LAUNCHER_VERSION.exe" "$BIN/CarrotLauncher.exe"; }
 deck_sync() {  # 반환: 0 성공, 1 실패(이유 출력)
   [ -f "$APP_EXE" ] || { say "당근이 아직 설치되지 않았습니다. 먼저 bash ~/carrot.sh 로 설치하세요."; return 1; }
   if [ ! -d "$HOME/Storage/Download" ] || ! touch "$HOME/Storage/Download/.carrot-write-test" 2>/dev/null; then
@@ -288,9 +292,10 @@ deck_sync() {  # 반환: 0 성공, 1 실패(이유 출력)
   fi
   # 실행기는 따로 확인해서 바뀌었을 때만 교체 (당근 전체를 다시 복사하지 않음)
   if ! cmp -s "$BIN/CarrotLauncher-$DECK_LAUNCHER_VERSION.exe" "$DECK_DIR/$APP_EXE_NAME"; then
-    cp -f "$BIN/CarrotLauncher-$DECK_LAUNCHER_VERSION.exe" "$DECK_DIR/$APP_EXE_NAME" || { say "실행기 복사 실패"; return 1; }
+    swap_in "$BIN/CarrotLauncher-$DECK_LAUNCHER_VERSION.exe" "$DECK_DIR/$APP_EXE_NAME" || { say "실행기 복사 실패"; return 1; }
     say "실행기를 v$DECK_LAUNCHER_VERSION 으로 바꿨습니다."
   fi
+  install_bin_launcher >/dev/null 2>&1
   # 데이터는 리눅스 안의 원래 폴더를 그대로 사용 (작품·모델·설정 공유)
   printf '%s' "$(winpath "$APP_DIR/data")" > "$DECK_DIR/data-root.txt"
   printf '%s\n' "$DECK_OPTIONS" > "$DECK_DIR/실행옵션.txt"
@@ -396,6 +401,19 @@ if [ "$MODE" = game ]; then
   pkill -f 'inbox_server\.py' 2>/dev/null   # 데스크톱용으로 켜져 있던 도우미가 남아 있으면 게임용으로 새로
   command -v python3 >/dev/null 2>&1 && command -v curl >/dev/null 2>&1 && start_inbox >>"$LOGDIR/inbox.log" 2>&1
   : > "$DECK_DIR/.carrot-game-done"
+  # 데스크톱을 안 열어도 고쳐지도록: 뒤에서 carrot.sh·실행기·도우미를 최신으로, 빠진 당근 파일 채우기 (다음 실행부터 적용)
+  setsid nohup bash -c 'bash "$0" selfupdate; bash "$0" gamefix' "$SELF_PATH" >>"$LOGDIR/gamefix.log" 2>&1 </dev/null &
+  exit 0
+fi
+if [ "$MODE" = selfupdate ]; then self_update && echo "carrot.sh 업데이트됨"; exit 0; fi
+if [ "$MODE" = gamefix ]; then
+  date
+  install_bin_launcher && echo "실행기 v$DECK_LAUNCHER_VERSION 준비"
+  get_inbox_server >/dev/null 2>&1
+  if [ -f "$APP_EXE" ] && [ -d "$DECK_DIR" ] && [ ! -f "$DECK_DIR/CarrotMangaTranslator-app.exe" ]; then
+    swap_in "$APP_EXE" "$DECK_DIR/CarrotMangaTranslator-app.exe" && echo "빠진 CarrotMangaTranslator-app.exe 채움"
+  fi
+  [ -d "$DECK_DIR" ] && write_open_shim && printf '%s\n%s\n%s\n' "$SELF_PATH" "$HOME" "$BIN/xdg-open" > "$DECK_DIR/carrot-linux.txt"
   exit 0
 fi
 

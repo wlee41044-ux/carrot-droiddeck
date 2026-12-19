@@ -95,7 +95,7 @@ _last_launch = [0.0]
 _exe_seen_since = [0.0]
 _renderer_seen_since = [0.0]
 _win_cache = [0.0, False]
-SCRIPT_SKIP_MODES = {"stop", "inbox", "helper", "deck", "game", "log", "url", "mobile", "autostart", "shortcut", "doctor", "download"}
+SCRIPT_SKIP_MODES = {"stop", "inbox", "helper", "deck", "game", "gamefix", "selfupdate", "log", "url", "mobile", "autostart", "shortcut", "doctor", "download"}
 
 
 def scan_processes():

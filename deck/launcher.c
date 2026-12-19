@@ -240,11 +240,52 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     if (!len) return 1;
     wchar_t *slash = wcsrchr(base, L'\\');
     if (slash) *slash = 0;
+    wchar_t self_path[MAX_PATH * 2];
+    GetModuleFileNameW(NULL, self_path, MAX_PATH * 2);
+    /* 최신 실행기(리눅스 쪽 ~/carrot/bin)로 넘겨받은 경우: 폰 저장소 폴더를 기준으로 동작 */
+    wchar_t env_base[MAX_PATH * 2];
+    int chained = GetEnvironmentVariableW(L"CARROT_DECK_BASE", env_base, MAX_PATH * 2) > 0;
+    if (chained) _snwprintf(base, MAX_PATH * 2, L"%ls", env_base);
 
     wchar_t logp[MAX_PATH * 2];
     _snwprintf(logp, MAX_PATH * 2, L"%ls\\launcher-log.txt", base);
     logf = _wfopen(logp, L"w");
-    logw(L"당근 실행기 v4 시작: %ls", base);
+    logw(L"당근 실행기 v5 시작: %ls%ls", self_path, chained ? L" (최신 실행기로 넘겨받음)" : L"");
+
+    wchar_t info_path[MAX_PATH * 2];
+    _snwprintf(info_path, MAX_PATH * 2, L"%ls\\carrot-linux.txt", base);
+    static wchar_t info[3][1024];
+    int nl = read_lines(info_path, info);
+    logw(L"carrot-linux.txt: %d줄 / %ls / %ls / %ls", nl, info[0], info[1], info[2]);
+
+    /* 폰 저장소의 실행기는 업데이트가 어려우므로, 리눅스 쪽에 최신 실행기가 있으면 그쪽에 맡김 */
+    if (!chained && safe_unix(info[1])) {
+        wchar_t newer[MAX_PATH * 2];
+        _snwprintf(newer, MAX_PATH * 2, L"Z:%ls/carrot/bin/CarrotLauncher.exe", info[1]);
+        for (wchar_t *q = newer; *q; q++) if (*q == L'/') *q = L'\\';
+        if (file_exists(newer) && _wcsicmp(newer, self_path) != 0) {
+            SetEnvironmentVariableW(L"CARROT_DECK_BASE", base);
+            static wchar_t cl[32768];
+            _snwprintf(cl, 32768, L"\"%ls\" %ls", newer, rest_args(GetCommandLineW()));
+            STARTUPINFOW si0;
+            PROCESS_INFORMATION pi0;
+            ZeroMemory(&si0, sizeof(si0));
+            si0.cb = sizeof(si0);
+            ZeroMemory(&pi0, sizeof(pi0));
+            if (CreateProcessW(newer, cl, NULL, NULL, FALSE, 0, NULL, base, &si0, &pi0)) {
+                logw(L"최신 실행기로 넘김: %ls", newer);
+                if (logf) { fclose(logf); logf = NULL; }
+                CloseHandle(pi0.hThread);
+                WaitForSingleObject(pi0.hProcess, INFINITE);
+                DWORD c0 = 0;
+                GetExitCodeProcess(pi0.hProcess, &c0);
+                CloseHandle(pi0.hProcess);
+                return (int)c0;
+            }
+            logw(L"최신 실행기 실행 실패 (오류 %lu) → 이 실행기로 계속", GetLastError());
+            SetEnvironmentVariableW(L"CARROT_DECK_BASE", NULL);
+        }
+    }
 
     /* 진짜 당근: 같은 폴더의 -app.exe, 없으면 리눅스 안에 설치된 당근(데이터 폴더의 상위 폴더)을 바로 실행 */
     wchar_t real[MAX_PATH * 2], run_dir[MAX_PATH * 2];
@@ -270,11 +311,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
         }
     }
 
-    wchar_t info_path[MAX_PATH * 2];
-    _snwprintf(info_path, MAX_PATH * 2, L"%ls\\carrot-linux.txt", base);
-    static wchar_t info[3][1024];
-    int nl = read_lines(info_path, info);
-    logw(L"carrot-linux.txt: %d줄 / %ls / %ls / %ls", nl, info[0], info[1], info[2]);
     set_browser(info[2]);
     wchar_t restart_flag[MAX_PATH * 2];
     _snwprintf(restart_flag, MAX_PATH * 2, L"%ls\\.carrot-restart", base);
