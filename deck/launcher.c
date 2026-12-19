@@ -23,6 +23,9 @@
 #include <string.h>
 
 #define REAL_EXE L"CarrotMangaTranslator-app.exe"
+#define LAUNCHER_VERSION 9
+/* 다른 실행기 파일 안에서 버전을 읽을 수 있게 박아 두는 표시 (최신일 때만 넘겨줌) */
+volatile const char VERSION_MARK[] = "CARROT-LAUNCHER-VERSION:0009;";
 #define LOCK_DIR L".mgt-instance-lock"
 static const wchar_t *FLAGS[] = {
     L"--no-sandbox", L"--disable-gpu", L"--disable-gpu-compositing",
@@ -227,6 +230,31 @@ static void run_game_prep(const wchar_t *base, wchar_t info[3][1024]) {
 /* 명령줄에서 첫 인자(실행 파일 이름)를 건너뛴 나머지 */
 static const wchar_t *rest_args(const wchar_t *cl);
 
+/* 다른 실행기 파일의 버전 (표시가 없으면 0 = 옛날 실행기) */
+static int exe_version(const wchar_t *path) {
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return -1;
+    static char buf[1 << 20];
+    DWORD got = 0;
+    BOOL ok = ReadFile(f, buf, sizeof(buf), &got, NULL);
+    CloseHandle(f);
+    if (!ok) return -1;
+    const char *mark = "CARROT-LAUNCHER-VERSION:";
+    size_t ml = strlen(mark);
+    for (DWORD i = 0; i + ml + 4 < got; i++) {
+        if (memcmp(buf + i, mark, ml) == 0) {
+            int v = 0;
+            for (size_t k = 0; k < 4; k++) {
+                char c = buf[i + ml + k];
+                if (c < '0' || c > '9') return 0;
+                v = v * 10 + (c - '0');
+            }
+            return v;
+        }
+    }
+    return 0;
+}
+
 /* 로그인 창 열기: BROWSER 환경 변수로 불렸을 때 (CarrotLauncher.exe https://...)
  * 1) 폰 앱 우편함(carrot-app-login.txt)에 주소를 적고  2) 리눅스 쪽 xdg-open 도우미 → DroidDeck → 폰 브라우저 */
 static int open_url_mode(const wchar_t *base, const wchar_t *arg) {
@@ -298,7 +326,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
         }
     }
     logf = _wfopen(logp, L"w");
-    logw(L"당근 실행기 v8 시작: %ls%ls", self_path, chained ? L" (최신 실행기로 넘겨받음)" : L"");
+    logw(L"당근 실행기 v%d 시작: %ls%ls", LAUNCHER_VERSION, self_path, chained ? L" (최신 실행기로 넘겨받음)" : L"");
 
     wchar_t info_path[MAX_PATH * 2];
     _snwprintf(info_path, MAX_PATH * 2, L"%ls\\carrot-linux.txt", base);
@@ -311,7 +339,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
         wchar_t newer[MAX_PATH * 2];
         _snwprintf(newer, MAX_PATH * 2, L"Z:%ls/carrot/bin/CarrotLauncher.exe", info[1]);
         for (wchar_t *q = newer; *q; q++) if (*q == L'/') *q = L'\\';
-        if (file_exists(newer) && _wcsicmp(newer, self_path) != 0) {
+        int other = exe_version(newer);
+        logw(L"리눅스 쪽 실행기 버전: %d (이 실행기 %d)", other, LAUNCHER_VERSION);
+        if (file_exists(newer) && _wcsicmp(newer, self_path) != 0 && other > LAUNCHER_VERSION) {
             SetEnvironmentVariableW(L"CARROT_DECK_BASE", base);
             static wchar_t cl[32768];
             _snwprintf(cl, 32768, L"\"%ls\" %ls", newer, rest_args(GetCommandLineW()));

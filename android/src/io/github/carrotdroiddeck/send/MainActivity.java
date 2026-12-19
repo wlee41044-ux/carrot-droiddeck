@@ -1450,6 +1450,11 @@ public class MainActivity extends Activity {
         if (list.isEmpty()) { jobsBox.setVisibility(View.GONE); return; }
         jobsBox.setVisibility(View.VISIBLE);
         jobsBox.addView(text("폰에서 보낸 번역", 14, OK, true));
+        if (connected && "running".equals(carrot) && !remoteReady && queuedJobs.length() > 0) {
+            TextView w = text("지금 켜진 당근은 폰 번역 연결이 없어요. DroidDeck에서 당근을 완전히 끄고(세션 종료) 이 앱의 '당근 열기'로 다시 켜 주세요. 기다리던 원고는 그때 자동으로 시작돼요.", 13, ACCENT_BD, false);
+            w.setPadding(0, dp(6), 0, 0);
+            jobsBox.addView(w);
+        }
         boolean anyDone = false;
         for (JSONObject j : list) {
             if ("done".equals(j.optString("state")) || "partial".equals(j.optString("state"))) anyDone = true;
@@ -2959,7 +2964,7 @@ public class MainActivity extends Activity {
         if (sending || uris.isEmpty()) return;
         resultText.setVisibility(View.GONE);
         ContentResolver cr = getContentResolver();
-        int added = 0;
+        int added = 0, skipped = 0;
         for (Uri u : uris) {
             boolean dup = false;
             for (Item it : items) if (it.uri.equals(u)) { dup = true; break; }
@@ -2977,12 +2982,13 @@ public class MainActivity extends Activity {
             String m = cr.getType(u);
             it.mime = m == null ? "" : m;
             if (it.name == null || it.name.isEmpty()) it.name = u.getLastPathSegment() == null ? "image" : u.getLastPathSegment();
+            if (it.mime.startsWith("text/") || it.name.toLowerCase(java.util.Locale.ROOT).endsWith(".txt")) { skipped++; continue; }   // 텍스트 파일은 무시
             items.add(it);
             loadThumb(it);
             added++;
         }
         applySort();
-        if (added > 0) Toast.makeText(this, added + "장을 추가했어요", Toast.LENGTH_SHORT).show();
+        if (added > 0 || skipped > 0) Toast.makeText(this, (added > 0 ? added + "장을 추가했어요" : "추가한 사진이 없어요") + (skipped > 0 ? " (텍스트 파일 " + skipped + "개는 빼고)" : ""), Toast.LENGTH_SHORT).show();
         if (autoSendAfterPick && added > 0) {
             autoSendAfterPick = false;
             sortByName = true;
