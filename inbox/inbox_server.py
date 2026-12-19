@@ -22,7 +22,7 @@ import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-VERSION = 12
+VERSION = 13
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 INBOX = os.path.abspath(ARGS[0] if ARGS else "./CarrotInbox")
 PORT = int(ARGS[1]) if len(ARGS) > 1 else 38517
@@ -603,7 +603,10 @@ def cdp_port_from_proc():
         except OSError:
             continue
         m = _CDP_ARG_RE.search(line)
-        if m and b"--type=" not in line:
+        low = line.lower().decode("utf-8", "replace")
+        # 당근 본체만 (DroidDeck 안의 Steam 등 다른 프로그램도 같은 통로를 열어 둠 → 절대 건드리지 않음)
+        is_carrot = APP_EXE_MARK in low or any(mk in low for mk in INSTALL_EXE_MARKS)
+        if m and is_carrot and b"--type=" not in line:
             port = int(m.group(1))
             if 1024 < port < 65536:
                 return port
