@@ -22,7 +22,7 @@ import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-VERSION = 13
+VERSION = 14
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 INBOX = os.path.abspath(ARGS[0] if ARGS else "./CarrotInbox")
 PORT = int(ARGS[1]) if len(ARGS) > 1 else 38517
@@ -888,7 +888,31 @@ PROGRESS_JS = r"""
 """
 
 
+CARROT_IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp")   # 당근이 폴더에서 가져가는 그림 (그 밖의 파일은 무시됨)
+
+
+def check_job_folder(folder_win):
+    """당근에 넘기기 전에 폴더 안을 직접 봄 → 그림이 없으면 알아듣기 쉬운 이유로 실패"""
+    if not folder_win[:2].upper() == "Z:":
+        return
+    unix = folder_win[2:].replace("\\", "/")
+    if not os.path.isdir(unix):
+        raise RuntimeError("원고 폴더를 찾지 못했어요: %s" % unix)
+    names = sorted(os.listdir(unix))
+    good = [n for n in names if n.lower().endswith(CARROT_IMAGE_EXT) and not n.startswith(".")]
+    if good:
+        return
+    if not names:
+        raise RuntimeError("원고 폴더가 비어 보여요 (DroidDeck이 폰 파일을 못 보는 중일 수 있어요): %s" % unix)
+    raise RuntimeError("당근이 읽을 수 있는 그림(jpg·png·webp)이 없어요. 폴더 안: %s" % ", ".join(names[:6]))
+
+
 def remote_start(folder_win, title):
+    check_job_folder(folder_win)
+    with remote_lock:   # 같은 폴더가 이미 진행 중이면 또 시작하지 않음
+        for j in remote_jobs.values():
+            if j.get("folder") == folder_win and j["state"] in ("queued", "import", "translate"):
+                return j["id"]
     job_id = "j%d" % int(time.time() * 1000)
     args = json.dumps([job_id, folder_win, title, REMOTE_WORK], ensure_ascii=False)[1:-1]
     cdp_eval(REMOTE_JS % args, timeout=30)

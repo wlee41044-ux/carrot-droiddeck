@@ -2506,6 +2506,33 @@ public class MainActivity extends Activity {
         return t.isEmpty() ? "원고" : t;
     }
 
+    /** 당근이 못 읽는 그림(HEIC·GIF·BMP·AVIF 등) → JPG 로 바꾼 바이트. 바꿀 필요 없으면 null */
+    byte[] convertedJpeg(Item it) {
+        String m = it.mime == null ? "" : it.mime.toLowerCase(Locale.ROOT);
+        String n = it.name == null ? "" : it.name.toLowerCase(Locale.ROOT);
+        boolean okExt = n.endsWith(".jpg") || n.endsWith(".jpeg") || n.endsWith(".png") || n.endsWith(".webp");
+        boolean okMime = m.equals("image/jpeg") || m.equals("image/png") || m.equals("image/webp");
+        boolean hasExt = n.lastIndexOf('.') > 0 && n.length() - n.lastIndexOf('.') <= 6;
+        if (okExt || (!hasExt && okMime)) return null;
+        if (!m.startsWith("image/") && !(n.endsWith(".heic") || n.endsWith(".heif") || n.endsWith(".avif") || n.endsWith(".gif") || n.endsWith(".bmp"))) return null;
+        try {
+            android.graphics.Bitmap bmp;
+            if (Build.VERSION.SDK_INT >= 28) {
+                bmp = android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(getContentResolver(), it.uri),
+                        (dec, info, src) -> dec.setAllocator(android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE));
+            } else {
+                try (InputStream in = getContentResolver().openInputStream(it.uri)) { bmp = android.graphics.BitmapFactory.decodeStream(in); }
+            }
+            if (bmp == null) return null;
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, bo);
+            bmp.recycle();
+            return bo.toByteArray();
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
     /** 도우미 없이: 폰 저장소 Download/CarrotMangaTranslator/Inbox/<화 이름>/001.jpg … (DroidDeck 게임 방식용) */
     JSONObject saveToPhoneInbox(Item it, String batch, int index) throws Exception {
         if (Build.VERSION.SDK_INT < 29) throw new Exception("Android 10 이상이 필요해요");
@@ -2516,17 +2543,22 @@ public class MainActivity extends Activity {
             String m = it.mime == null ? "" : it.mime;
             ext = m.contains("png") ? ".png" : m.contains("webp") ? ".webp" : m.contains("zip") ? ".zip" : m.contains("pdf") ? ".pdf" : ".jpg";
         }
+        byte[] conv = convertedJpeg(it);
+        if (conv != null) ext = ".jpg";
         String chapter = cleanChapter(batch);
         String rel = android.os.Environment.DIRECTORY_DOWNLOADS + "/CarrotMangaTranslator/Inbox/" + chapter + "/";
         android.content.ContentValues v = new android.content.ContentValues();
         v.put(MediaStore.MediaColumns.DISPLAY_NAME, String.format(Locale.ROOT, "%03d%s", index + 1, ext));
         v.put(MediaStore.MediaColumns.RELATIVE_PATH, rel);
-        if (!it.mime.isEmpty()) v.put(MediaStore.MediaColumns.MIME_TYPE, it.mime);
+        if (conv != null) v.put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg");
+        else if (!it.mime.isEmpty()) v.put(MediaStore.MediaColumns.MIME_TYPE, it.mime);
         v.put(MediaStore.MediaColumns.IS_PENDING, 1);
         ContentResolver cr = getContentResolver();
         Uri out = cr.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
         if (out == null) throw new Exception("저장 위치를 만들지 못했어요");
-        try (InputStream in = cr.openInputStream(it.uri); OutputStream os = cr.openOutputStream(out)) {
+        if (conv != null) {
+            try (OutputStream os = cr.openOutputStream(out)) { os.write(conv); }
+        } else try (InputStream in = cr.openInputStream(it.uri); OutputStream os = cr.openOutputStream(out)) {
             byte[] buf = new byte[65536];
             int n;
             while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
@@ -3334,8 +3366,14 @@ public class MainActivity extends Activity {
 
     JSONObject upload(Item it, String batch, int index) throws Exception {
         ContentResolver cr = getContentResolver();
-        byte[] data = null;
-        long length = it.size;
+        byte[] data = convertedJpeg(it);
+        long length = data != null ? data.length : it.size;
+        String upName = it.name, upMime = it.mime;
+        if (data != null) {
+            int d = upName.lastIndexOf('.');
+            upName = (d > 0 ? upName.substring(0, d) : upName) + ".jpg";
+            upMime = "image/jpeg";
+        }
         if (length <= 0) { // 크기를 모르면 메모리로 읽어서 길이 확인
             try (InputStream in = cr.openInputStream(it.uri)) {
                 ByteArrayOutputStream bo = new ByteArrayOutputStream();
@@ -3347,14 +3385,14 @@ public class MainActivity extends Activity {
             }
         }
         String q = "/upload?batch=" + URLEncoder.encode(batch, "UTF-8")
-                + "&file=" + URLEncoder.encode(it.name, "UTF-8")
+                + "&file=" + URLEncoder.encode(upName, "UTF-8")
                 + "&index=" + index;
         HttpURLConnection c = (HttpURLConnection) new URL(SERVER + q).openConnection();
         c.setConnectTimeout(3000);
         c.setReadTimeout(60000);
         c.setDoOutput(true);
         c.setRequestMethod("POST");
-        c.setRequestProperty("Content-Type", it.mime.isEmpty() ? "application/octet-stream" : it.mime);
+        c.setRequestProperty("Content-Type", upMime.isEmpty() ? "application/octet-stream" : upMime);
         c.setFixedLengthStreamingMode(length);
         try (OutputStream out = c.getOutputStream()) {
             if (data != null) {
