@@ -8,6 +8,7 @@
 #    bash carrot.sh reinstall  최신 버전으로 다시 설치 (작업 데이터는 유지)
 #    bash carrot.sh debug      자세한 Proton 로그를 남기며 실행
 #    bash carrot.sh download   설치 파일만 받기 (~/carrot/CarrotSetup.exe, 방법 B용)
+#    bash carrot.sh login      Claude 로그인 주소를 직접 받아 보여 주기 (앱 로그인 창이 안 뜰 때)
 #    bash carrot.sh url        Claude 로그인 주소 다시 보기
 #    bash carrot.sh log        마지막 로그 파일 끝부분 보기
 #
@@ -66,8 +67,8 @@ case "$MODE" in
       say "== $(readlink "$LOGDIR/latest.log") (마지막 60줄) =="; tail -n 60 "$LOGDIR/latest.log"
     else say "아직 로그가 없습니다."; fi
     exit 0 ;;
-  run|doctor|reinstall|debug|download) ;;
-  *) say "알 수 없는 명령: $MODE  (run / doctor / reinstall / debug / download / url / log)"; exit 1 ;;
+  run|doctor|reinstall|debug|download|login) ;;
+  *) say "알 수 없는 명령: $MODE  (run / doctor / reinstall / debug / download / login / url / log)"; exit 1 ;;
 esac
 
 # 이후 모든 출력은 화면 + 로그 파일에 동시에 기록
@@ -190,6 +191,65 @@ export PATH="$BIN:$PATH"
 # Proton 실행 함수
 # (Steam Runtime/pressure-vessel 경유는 proot에서 /proc/self/root 권한 문제로 동작하지 않아 직접 실행만 사용)
 proton_run() { python3 "$PROTON_DIR/proton" run "$@"; }
+
+# ---------------------------------------------------------------------
+# login 모드: 앱이 숨겨서 실행하는 'claude.exe auth login'을 직접 실행하고
+# 출력(로그인 주소)을 파일로 받아 터미널에 보여 줍니다. 로그인 정보는
+# 같은 가상 Windows의 사용자 폴더(.claude)에 저장되어 앱이 그대로 사용합니다.
+# ---------------------------------------------------------------------
+if [ "$MODE" = "login" ]; then
+  step "Claude 로그인 (앱 대신 터미널에서)"
+  CL=$(find "$PFX/drive_c" -type f -iname 'claude.exe' -path '*cli-runtimes*' 2>/dev/null | head -n1)
+  [ -n "$CL" ] || CL=$(find "$PFX/drive_c" -type f -iname 'claude.exe' -not -path '*/windows/*' 2>/dev/null | head -n1)
+  [ -n "$CL" ] || fail "claude.exe를 찾지 못했습니다." \
+    "앱의 설정 → 번역 → Claude Code에서 '로그인'을 한 번 눌러 Claude 프로그램을 먼저 내려받게 한 뒤 다시 실행하세요."
+  CL_WIN="C:\\$(printf '%s' "${CL#"$PFX/drive_c/"}" | sed 's#/#\\#g')"
+  ok "Claude 프로그램: $CL_WIN"
+  OUT="$PFX/drive_c/carrot_login.txt"; rm -f "$OUT" "$URLFILE"
+  info "앱에 '브라우저 로그인을 기다리는 중'이 떠 있으면 '현재 작업 취소'를 먼저 눌러 두세요."
+  info "로그인 주소를 받는 중… (최대 2분)"
+  proton_run 'C:\windows\system32\cmd.exe' /c "\"$CL_WIN\" auth login > C:\\carrot_login.txt 2>&1" >>"$LOGDIR/claude-login-proton.txt" 2>&1 &
+  LPID=$!
+  URL=""
+  for i in $(seq 1 120); do
+    # 브라우저 자동 열기용 주소(localhost로 돌아오는 방식)를 우선 사용: 코드 붙여넣기가 필요 없음
+    ALL=$(grep -haoE 'https://[^[:space:]"]+' "$URLFILE" "$OUT" 2>/dev/null | grep -E 'claude\.(ai|com)|anthropic\.com')
+    URL=$(printf '%s\n' "$ALL" | grep -i 'localhost' | head -n1)
+    [ -n "$URL" ] && break
+    # 자동 열기 주소가 아직 없으면 몇 초 더 기다린 뒤 출력된 주소 사용
+    [ "$i" -ge 15 ] && URL=$(printf '%s\n' "$ALL" | grep -v '^$' | head -n1)
+    [ -n "$URL" ] && break
+    kill -0 "$LPID" 2>/dev/null || break
+    sleep 1
+  done
+  [ -z "$URL" ] && URL=$(grep -haoE 'https://[^[:space:]"]+' "$URLFILE" "$OUT" 2>/dev/null | grep -E 'claude\.(ai|com)|anthropic\.com' | head -n1)
+  if [ -z "$URL" ]; then
+    say "   --- claude 출력 ---"; tr -d '\r' < "$OUT" 2>/dev/null | tail -n 15
+    fail "로그인 주소를 받지 못했습니다." \
+      "잠시 후 'bash ~/carrot.sh login'을 다시 실행하거나, 앱에서 'API 계정 연결'(Anthropic API 키)을 사용하세요."
+  fi
+  printf '%s\n' "$URL" > "$URLFILE"
+  say ""
+  say "************************************************************"
+  say " 아래 주소를 길게 눌러 복사 → 폰 브라우저(크롬/삼성 인터넷)에 붙여넣기"
+  say " → Claude 계정으로 로그인 → '승인(Authorize)'을 누르세요."
+  say ""
+  say " $URL"
+  say "************************************************************"
+  say ""
+  info "브라우저에서 승인을 마칠 때까지 기다립니다… (최대 10분)"
+  for i in $(seq 1 600); do kill -0 "$LPID" 2>/dev/null || break; sleep 1; done
+  if kill -0 "$LPID" 2>/dev/null; then
+    say "   --- claude 출력 ---"; tr -d '\r' < "$OUT" 2>/dev/null | tail -n 10
+    warn "10분이 지나도 로그인이 끝나지 않았습니다."
+    info "브라우저에 '코드'가 표시됐다면, 그 코드를 이 방식으로는 입력할 수 없습니다. 앱의 'API 계정 연결'을 사용하세요."
+    kill "$LPID" 2>/dev/null; exit 1
+  fi
+  say "   --- claude 출력 ---"; tr -d '\r' < "$OUT" 2>/dev/null | tail -n 5
+  rm -f "$OUT"
+  ok "로그인 과정이 끝났습니다. 앱의 설정 → 번역 → Claude Code에서 '새로고침'을 눌러 계정이 보이는지 확인하세요."
+  exit 0
+fi
 
 if [ "$MODE" != "download" ]; then
 # =====================================================================

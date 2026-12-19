@@ -66,6 +66,13 @@ bash ~/carrot.sh
    - 주소를 놓쳤으면 **새 터미널 창**에서 `bash ~/carrot.sh url` 을 입력하면 다시 보여 줍니다.
 4. 로그인이 끝나면 앱으로 돌아와 모델·추론 강도를 고릅니다.
 
+> **"브라우저 로그인을 기다리는 중"에서 아무 창도 안 뜨고 터미널에도 주소가 안 나올 때**
+> 1. 앱에서 **현재 작업 취소**를 누릅니다. (앱은 켜 둔 채로)
+> 2. DroidDeck에서 **터미널을 하나 더** 엽니다.
+> 3. `bash ~/carrot.sh login` 을 입력하고 Enter
+> 4. `****` 상자 안에 나온 주소를 복사 → 폰 브라우저에 붙여넣기 → 로그인 → **승인**
+> 5. 터미널에 `로그인 과정이 끝났습니다`가 나오면, 앱의 **새로고침**을 누릅니다.
+
 ### ② OCR (글자 읽기): HayaiOCR
 1. 왼쪽 목록 **OCR** → 엔진 **HayaiOCR**
 2. 실행 장치는 **CPU** (폰에는 Windows용 GPU 가속이 없습니다)
@@ -95,6 +102,7 @@ bash ~/carrot.sh
 | `bash ~/carrot.sh doctor` | 설치/실행 없이 환경만 점검 |
 | `bash ~/carrot.sh reinstall` | 최신 버전으로 다시 설치 (작업 데이터는 유지) |
 | `bash ~/carrot.sh debug` | 아주 자세한 로그를 남기며 실행 (문제 신고용) |
+| `bash ~/carrot.sh login` | 앱에서 로그인 창이 안 뜰 때: 터미널에서 Claude 로그인 주소 받기 |
 | `bash ~/carrot.sh url` | Claude 로그인 주소 다시 보기 |
 | `bash ~/carrot.sh log` | 마지막 실행 로그 끝부분 보기 |
 | `bash ~/carrot.sh download` | 설치 파일만 받기 (아래 방법 B용) |
@@ -195,6 +203,8 @@ rm -rf ~/carrot ~/carrot.sh
    주소를 터미널과 `~/carrot/login-url.txt` 에 보여 주고, 가능하면 진짜 브라우저도 엽니다.
    로그인 완료 신호는 `localhost` 로 돌아오는데, DroidDeck의 proot 리눅스는 안드로이드와 네트워크를 공유하므로
    폰 브라우저에서 로그인해도 돌아올 수 있습니다.
+   앱은 `claude.exe auth login` 의 출력을 버리므로(stdio ignore) 주소를 못 볼 수 있어서, `login` 모드는 같은 가상 Windows에서
+   이 명령을 직접 실행해 출력을 파일로 받아 주소를 보여 줍니다. 로그인 정보는 같은 사용자 폴더(`.claude`)에 저장되어 앱이 그대로 씁니다.
 8. **로그**: 모든 출력은 `~/carrot/logs/carrot-<시간>.log` 에도 저장되고 `latest.log` 가 마지막 로그를 가리킵니다.
    `debug` 모드는 `PROTON_LOG=1` 로 `~/carrot/logs/steam-0.log` 를 추가로 남깁니다.
 
