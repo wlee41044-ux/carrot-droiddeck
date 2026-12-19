@@ -220,6 +220,7 @@ public class MainActivity extends Activity {
         rootFrame = new FrameLayout(this);
         rootFrame.setBackgroundColor(BG);
         rootFrame.setFitsSystemWindows(true);
+        ensureMailboxes();
         gateView = buildGate();
         appView = buildApp();
         rootFrame.addView(appView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -361,10 +362,10 @@ public class MainActivity extends Activity {
             stepLine(gateStep3, 1, "당근망가번역기 바로 실행");
             gateTitle.setText("DroidDeck에서 당근을 여는 중");
             gateDetail.setText("DroidDeck이 당근을 바로 띄워요. 당근 창이 뜨면 이 앱으로 언제든 돌아와 원고를 보낼 수 있어요.\n\nDroidDeck 첫 화면만 보이면 아직 당근을 '게임 추가'하지 않은 거예요 → 설정 → DroidDeck 게임으로 바로 실행 (2·3번).");
-            gateButtons("당근 열기", this::openDeckLink, "게임 추가 방법 보기", () -> { enterApp(); openSection("deckgame", "DroidDeck 게임으로 바로 실행"); });
+            gateButtons("당근 열기", this::resumeDroidDeck, "게임 추가 방법 보기", () -> { enterApp(); openSection("deckgame", "DroidDeck 게임으로 바로 실행"); });
             if (!deckOpenedOnce && resumed) {
                 deckOpenedOnce = true;
-                main.postDelayed(() -> { if (!connected && !inApp && resumed) openDeckLink(); }, 800);
+                main.postDelayed(() -> { if (!connected && !inApp && resumed) resumeDroidDeck(); }, 800);
             }
             return;
         }
@@ -445,10 +446,28 @@ public class MainActivity extends Activity {
                 .setMessage("바꾼 설정을 적용하려고 당근을 껐다 켭니다.\n작업 중이던 내용이 있으면 당근에서 먼저 저장해 주세요.")
                 .setPositiveButton("다시 켜기", (d, w) -> net.execute(() -> {
                     try {
+                        if (!connected) throw new Exception("not connected");
                         postJson("/restart", null);
                         main.post(() -> { carrot = "preparing"; showGate(); gateLaunchAt = System.currentTimeMillis(); updateGate(); });
                     } catch (Exception e) {
-                        main.post(() -> Toast.makeText(this, "실패: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                        // DroidDeck이 쉬는 중: 우편함에 '다시 켜기'를 남기고 DroidDeck을 열면, 깨어나자마자 도우미가 처리
+                        boolean ok = false;
+                        try {
+                            Uri u = mailbox(BOX_SETTINGS, "{\"changes\":{}}");
+                            if (u != null) {
+                                String t = readUri(u);
+                                JSONObject box;
+                                try { box = new JSONObject(t == null || t.trim().isEmpty() ? "{}" : t); } catch (Exception e2) { box = new JSONObject(); }
+                                box.put("restart", System.currentTimeMillis());
+                                ok = writeUri(u, box.toString());
+                            }
+                        } catch (Exception ignored) {
+                        }
+                        final boolean fok = ok;
+                        main.post(() -> {
+                            Toast.makeText(this, fok ? "DroidDeck을 열면 당근이 설정을 적용해 다시 켜져요." : "다시 켜기 요청을 남기지 못했어요.", Toast.LENGTH_LONG).show();
+                            if (fok) resumeDroidDeck();
+                        });
                     }
                 }))
                 .setNegativeButton("나중에", null)
@@ -487,7 +506,7 @@ public class MainActivity extends Activity {
         status.setPadding(dp(10), dp(5), dp(10), dp(5));
         status.setBackground(round(CARD, 20, LINE));
         status.setOnClickListener(v -> {
-            if (!connected && deckDirect()) openDeckLink();
+            if (!connected && deckDirect()) resumeDroidDeck();
             else if (!"running".equals(carrot)) showGate();
             else openDroidDeck();
         });
@@ -735,6 +754,141 @@ public class MainActivity extends Activity {
         if (msg != null && msg.toLowerCase(Locale.ROOT).contains("timeout")) showBgTip();
     }
 
+    // ------------------------------------------------------------------ 폰 저장소 우편함
+    // DroidDeck은 다른 앱으로 넘어가면 세션을 일시 중지해서 도우미가 응답하지 않음.
+    // 그래도 주고받을 수 있게, 이 앱이 Download/CarrotMangaTranslator 에 파일을 만들어 두고 (이 앱 소유라 읽고 쓸 수 있음)
+    // DroidDeck 안의 carrot.sh 가 그 파일에 쓰거나 읽어 감.
+    static final String BOX_DIR = "Download/CarrotMangaTranslator/";
+    static final String BOX_SETTINGS = "carrot-app-settings.json";
+    static final String BOX_LOGIN = "carrot-app-login.txt";
+    volatile JSONObject mailboxLogin;
+    final Object boxLock = new Object();
+
+    Uri mailbox(String name, String initial) {
+        if (Build.VERSION.SDK_INT < 29) return null;
+        synchronized (boxLock) {
+            ContentResolver cr = getContentResolver();
+            Uri col = MediaStore.Downloads.EXTERNAL_CONTENT_URI;
+            try (Cursor cur = cr.query(col, new String[]{MediaStore.MediaColumns._ID},
+                    MediaStore.MediaColumns.RELATIVE_PATH + "=? AND " + MediaStore.MediaColumns.DISPLAY_NAME + "=?",
+                    new String[]{BOX_DIR, name}, null)) {
+                if (cur != null && cur.moveToFirst()) return android.content.ContentUris.withAppendedId(col, cur.getLong(0));
+            } catch (Exception ignored) {
+            }
+            if (initial == null) return null;
+            try {
+                android.content.ContentValues v = new android.content.ContentValues();
+                v.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+                v.put(MediaStore.MediaColumns.RELATIVE_PATH, BOX_DIR);
+                v.put(MediaStore.MediaColumns.MIME_TYPE, name.endsWith(".json") ? "application/json" : "text/plain");
+                Uri u = cr.insert(col, v);
+                if (u != null) writeUri(u, initial);
+                return u;
+            } catch (Exception e) {
+                return null;
+            }
+        }
+    }
+
+    String readUri(Uri u) {
+        try (InputStream in = getContentResolver().openInputStream(u)) {
+            return in == null ? "" : readAll(in);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    boolean writeUri(Uri u, String text) {
+        try (OutputStream os = getContentResolver().openOutputStream(u, "wt")) {
+            if (os == null) return false;
+            os.write(text.getBytes("UTF-8"));
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** 우편함 파일들을 미리 만들어 둠 (carrot.sh 는 파일이 있을 때만 씀) */
+    void ensureMailboxes() {
+        net.execute(() -> {
+            mailbox(BOX_LOGIN, "");
+            mailbox(BOX_SETTINGS, "{\"changes\":{}}");
+        });
+    }
+
+    /** carrot-app-login.txt: "시각 주소" → 15분 안이면 로그인 정보 */
+    JSONObject readLoginMailbox() {
+        try {
+            Uri u = mailbox(BOX_LOGIN, null);
+            if (u == null) return null;
+            String t = readUri(u);
+            if (t == null) return null;
+            t = t.trim();
+            int sp = t.indexOf(' ');
+            if (sp <= 0) return null;
+            long at = Long.parseLong(t.substring(0, sp).trim());
+            String url = t.substring(sp + 1).trim();
+            if (!url.matches("^https?://\\S+$") || System.currentTimeMillis() / 1000 - at > 15 * 60) return null;
+            return new JSONObject().put("url", url).put("at", at);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 연결이 안 될 때 바꾼 설정 → 우편함에 적어 둠. 당근이 다음에 켜질 때(또는 도우미가 다시 응답할 때) 적용됨 */
+    void queueSetting(String key, Object value) {
+        net.execute(() -> {
+            boolean ok = false;
+            try {
+                Uri u = mailbox(BOX_SETTINGS, "{\"changes\":{}}");
+                if (u != null) {
+                    String t = readUri(u);
+                    JSONObject box;
+                    try { box = new JSONObject(t == null || t.trim().isEmpty() ? "{}" : t); } catch (Exception e) { box = new JSONObject(); }
+                    JSONObject ch = box.optJSONObject("changes");
+                    if (ch == null) ch = new JSONObject();
+                    ch.put(key, value);
+                    box.put("changes", ch).put("id", System.currentTimeMillis());
+                    ok = writeUri(u, box.toString());
+                }
+            } catch (Exception ignored) {
+            }
+            final boolean fok = ok;
+            main.post(() -> {
+                pendingKeys.add(key);
+                updateSettingsNotes();
+                Toast.makeText(this, fok ? "DroidDeck이 쉬는 중이라 폰에 적어 뒀어요. 당근이 다음에 켜질 때 적용돼요."
+                        : "저장하지 못했어요. DroidDeck 화면에서 당근이 켜진 상태로 다시 시도해 주세요.", Toast.LENGTH_LONG).show();
+                if (!getSharedPreferences("app", MODE_PRIVATE).getBoolean("bg_tip_shown", false)) showBgTip();
+            });
+        });
+    }
+
+    /** 연결되면 우편함에 남은 설정을 도우미에게 바로 보냄 (도우미도 /ping 때 가져가지만 빠르게) */
+    long lastFlush = 0;
+    void flushSettingsMailbox() {
+        long now = System.currentTimeMillis();
+        if (now - lastFlush < 10000) return;
+        lastFlush = now;
+        net.execute(() -> {
+            try {
+                Uri u = mailbox(BOX_SETTINGS, null);
+                if (u == null) return;
+                String t = readUri(u);
+                if (t == null) return;
+                JSONObject box = new JSONObject(t.trim().isEmpty() ? "{}" : t);
+                JSONObject ch = box.optJSONObject("changes");
+                if (ch == null || ch.length() == 0) return;
+                JSONObject j = postJson("/settings", ch);
+                if (j.optBoolean("ok")) {
+                    writeUri(u, "{\"changes\":{}}");
+                    main.post(() -> { applySettingsJson(j); Toast.makeText(this, "폰에 적어 둔 설정을 당근에 보냈어요.", Toast.LENGTH_SHORT).show(); });
+                }
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
     void onLoginInfo(JSONObject login) {
         String url = login == null ? null : login.optString("url", null);
         long at = login == null ? 0 : login.optLong("at", 0);
@@ -765,7 +919,7 @@ public class MainActivity extends Activity {
         if (!connected && deckDirect()) {
             homeBanner.setText("▶ 당근 열기 (DroidDeck 게임으로 바로 실행)\n당근이 켜져 있는데도 이게 보이면: 설정 → DroidDeck 계속 켜 두기");
             homeBanner.setBackground(round(ACCENT_SOFT, 10, ACCENT_BD));
-            homeBanner.setOnClickListener(v -> openDeckLink());
+            homeBanner.setOnClickListener(v -> resumeDroidDeck());
             homeBanner.setVisibility(View.VISIBLE);
         } else if (!connected || !"running".equals(carrot)) {
             homeBanner.setText(!connected ? "● DroidDeck 연결이 끊겼어요. 눌러서 다시 연결하고 당근 켜기\n(자주 끊기면: 설정 → DroidDeck 계속 켜 두기)"
@@ -1062,7 +1216,7 @@ public class MainActivity extends Activity {
 
     void updateSettingsNotes() {
         String base;
-        if (!connected) base = "DroidDeck에 연결되지 않아 저장할 수 없어요. (상단의 상태 표시를 눌러 연결)";
+        if (!connected) base = "DroidDeck이 쉬는 중이에요. 바꾼 설정은 폰에 적어 두었다가 당근이 켜질 때 자동으로 적용돼요.";
         else if (!settingsFound) base = "당근을 한 번 켜서 설정 파일이 생기면, 여기서 고른 값이 그때 적용돼요.";
         else if (!pendingKeys.isEmpty() && "running".equals(carrot)) base = "바꾼 설정 " + pendingKeys.size() + "개가 적용 대기 중이에요. 당근을 다시 켜면 적용돼요.";
         else base = "고르면 바로 저장돼요. 당근에서 바꾼 값도 여기 그대로 보여요.";
@@ -1075,6 +1229,7 @@ public class MainActivity extends Activity {
     }
 
     void applySettingsJson(JSONObject j) {
+        if (j != null && j.optBoolean("ok")) getSharedPreferences("app", MODE_PRIVATE).edit().putString("settings_cache", j.toString()).apply();
         JSONObject v = j.optJSONObject("values");
         if (v != null) {
             settingValues.clear();
@@ -1104,7 +1259,15 @@ public class MainActivity extends Activity {
     }
 
     void loadSettings() {
-        if (!connected) { updateSettingsNotes(); return; }
+        if (!connected) {
+            // DroidDeck이 쉬는 중: 마지막으로 받은 설정을 보여 줌 (바꾸면 우편함으로 전달)
+            String cache = getSharedPreferences("app", MODE_PRIVATE).getString("settings_cache", null);
+            if (cache != null && settingValues.isEmpty()) {
+                try { applySettingsJson(new JSONObject(cache)); } catch (Exception ignored) { }
+            }
+            updateSettingsNotes();
+            return;
+        }
         net.execute(() -> {
             try {
                 JSONObject j = getJson("/settings");
@@ -1116,13 +1279,10 @@ public class MainActivity extends Activity {
     }
 
     void saveSetting(String key, String value) {
-        if (!connected) {
-            Toast.makeText(this, "DroidDeck에 연결되지 않았어요.", Toast.LENGTH_LONG).show();
-            return;
-        }
         Object typed = "true".equals(value) ? Boolean.TRUE : "false".equals(value) ? Boolean.FALSE : value;
         settingValues.put(key, typed);
         renderSection();
+        if (!connected) { queueSetting(key, typed); return; }
         net.execute(() -> {
             try {
                 JSONObject body = new JSONObject();
@@ -1138,7 +1298,7 @@ public class MainActivity extends Activity {
                     }
                 });
             } catch (Exception e) {
-                main.post(() -> { saveFailed(e.getMessage()); loadSettings(); });
+                main.post(() -> queueSetting(key, typed));
             }
         });
     }
@@ -1736,7 +1896,8 @@ public class MainActivity extends Activity {
                     } catch (Exception ignored) {
                     }
                     final JSONObject fin = j;
-                    main.post(() -> { pinging = false; onPing(fin); });
+                    final JSONObject boxLogin = readLoginMailbox();
+                    main.post(() -> { pinging = false; mailboxLogin = boxLogin; onPing(fin); });
                 });
             }
             main.postDelayed(this, inApp ? 3000 : 1500);
@@ -1752,12 +1913,17 @@ public class MainActivity extends Activity {
             installed = j.optBoolean("installed", false);
             progressText = j.optString("progress", "");
             helperSession = j.optString("session", "desktop");
-            onLoginInfo(j.optJSONObject("login"));
+            getSharedPreferences("app", MODE_PRIVATE).edit().putString("last_session", helperSession)
+                    .putLong("last_session_at", System.currentTimeMillis()).apply();
+            JSONObject lj = j.optJSONObject("login");
+            onLoginInfo(lj != null ? lj : mailboxLogin);
+            flushSettingsMailbox();
             deckReady = j.optBoolean("deck", deckReady);
             if (j.has("deck")) getSharedPreferences("app", MODE_PRIVATE).edit().putBoolean("deck_ready", deckReady).apply();
             carrot = helperVersion >= HELPER_MIN_VERSION ? j.optString("carrot", "off") : "running";
         } else {
             carrot = "unknown";
+            onLoginInfo(mailboxLogin);   // 도우미가 멈춰 있어도 우편함으로 받은 로그인 주소는 보여 줌
         }
         boolean running = connected && "running".equals(carrot);
         boolean viaLink = !connected && deckDirect();
@@ -1776,6 +1942,19 @@ public class MainActivity extends Activity {
         while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
         in.close();
         return out.toString("UTF-8");
+    }
+
+    /** 마지막으로 쓰던 DroidDeck 세션으로 돌아가기 (데스크톱 세션 위에 게임을 새로 켜서 '세션 중지' 질문이 뜨지 않게) */
+    void resumeDroidDeck() {
+        android.content.SharedPreferences p = getSharedPreferences("app", MODE_PRIVATE);
+        String last = p.getString("last_session", "");
+        boolean recent = System.currentTimeMillis() - p.getLong("last_session_at", 0) < 6 * 3600 * 1000L;
+        if ((!recent || "game".equals(last)) && deckDirect() && openDeckLink()) return;
+        Intent launch = getPackageManager().getLaunchIntentForPackage(DROIDDECK_PACKAGE);
+        if (launch != null) {
+            try { startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); return; } catch (Exception ignored) { }
+        }
+        openDroidDeck();
     }
 
     void openDroidDeck() {

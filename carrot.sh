@@ -150,7 +150,7 @@ inbox_env() {  # 도우미(inbox_server.py)에 넘기는 값
       CARROT_DATA="$APP_DIR/data" CARROT_APP_EXE="$APP_EXE" CARROT_PENDING="$PENDING_SETTINGS" CARROT_LOGDIR="$LOGDIR" \
       CARROT_DECK_DIR="$DECK_DIR" CARROT_SESSION="${CARROT_SESSION:-desktop}" CARROT_LOGIN_FILE="$URLFILE" "$@"
 }
-HELPER_VERSION=6
+HELPER_VERSION=7
 # 이 스크립트 자동 업데이트: 새 파일로 바꿔치기(mv)만 하므로 지금 실행 중인 것은 그대로, 다음 실행부터 새 버전
 self_update() {
   local tmp="$SELF_PATH.new"
@@ -189,7 +189,8 @@ start_inbox() {
 }
 # 폰 앱에서 바꾼 당근 설정(대기 중)을 settings.json 에 적용 — 당근이 꺼져 있을 때만
 apply_pending_settings() {
-  [ -s "$PENDING_SETTINGS" ] && [ -s "$BIN/inbox_server.py" ] || return 0
+  # 폰 앱 우편함(carrot-app-settings.json)에 적힌 변경도 함께 적용
+  { [ -s "$PENDING_SETTINGS" ] || grep -q '"changes": *{ *"' "$DECK_DIR/carrot-app-settings.json" 2>/dev/null; } && [ -s "$BIN/inbox_server.py" ] || return 0
   local r; r=$(inbox_env python3 -I "$BIN/inbox_server.py" --apply-pending 2>&1) && info "폰 앱 설정: $r" || warn "폰 앱 설정 적용 실패: $r"
 }
 
@@ -201,6 +202,9 @@ cat > "$BIN/xdg-open" <<'SHIM'
 #!/usr/bin/env bash
 url="$1"
 printf '%s\n' "$url" > "$HOME/carrot/login-url.txt"
+# 폰 앱 우편함: 앱이 만든 파일에 적어 두면, DroidDeck이 일시 중지돼 있어도 앱이 읽어서 '로그인 창 열기'를 띄움
+box="$HOME/Storage/Download/CarrotMangaTranslator/carrot-app-login.txt"
+[ -f "$box" ] && printf '%s %s\n' "$(date +%s)" "$url" > "$box" 2>/dev/null
 case "$url" in http://*|https://*)
   if [ -x /usr/local/bin/droiddeck-open-url ] && /usr/local/bin/droiddeck-open-url "$url" >/dev/null 2>&1; then exit 0; fi ;;
 esac

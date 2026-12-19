@@ -118,6 +118,9 @@ bash ~/carrot.sh
 처음 한 번은 "이 출처 허용"을 켜 달라는 화면이 나옵니다. 직접 확인: **설정 → 앱 업데이트 → 지금 업데이트 확인**.
 
 ### DroidDeck 계속 켜 두기
+**DroidDeck이 쉬는 중이어도 되는 것 (앱 3.8~)**: 앱이 폰 저장소 `Download/CarrotMangaTranslator` 에 우편함 파일(`carrot-app-settings.json`, `carrot-app-login.txt`)을 만들어 두고, DroidDeck 안의 도우미가 깨어나면 바로 가져갑니다.
+설정 저장·"다시 켜서 적용"·Claude/Codex 로그인 창 열기가 연결이 끊겨 있어도 동작합니다.
+
 **연결이 자꾸 끊기면(앱에 "연결 안 됨"·"저장 실패: timeout")**: DroidDeck은 다른 앱으로 넘어가면 세션을 일시 중지해서 도우미도 멈춥니다.
 DroidDeck 첫 화면의 **Steam 탭**('Steam 실행' 아래 **옵션 ^**)과 **데스크톱 탭**('데스크톱 열기' 아래 **옵션 ^**)에서 각각 **세션 → 백그라운드 동작 → 안 함**으로 바꾸세요. 게임 방식으로 켠 당근은 Steam 쪽 설정을 씁니다.
 

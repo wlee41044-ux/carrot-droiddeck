@@ -22,7 +22,7 @@ import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-VERSION = 6
+VERSION = 7
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 INBOX = os.path.abspath(ARGS[0] if ARGS else "./CarrotInbox")
 PORT = int(ARGS[1]) if len(ARGS) > 1 else 38517
@@ -427,8 +427,109 @@ def write_pending(changes):
         os.remove(PENDING)
 
 
+# 폰 앱 우편함: DroidDeck이 백그라운드에서 일시 중지돼 도우미에 연결이 안 될 때,
+# 앱이 폰 저장소 Download/CarrotMangaTranslator/carrot-app-settings.json 에 바꿀 설정을 적어 둠 → 여기서 가져감
+def mailbox_path():
+    return os.path.join(DECK_DIR, "carrot-app-settings.json") if DECK_DIR else ""
+
+
+def log(msg):
+    sys.stderr.write("[inbox] %s - %s\n" % (time.strftime("%H:%M:%S"), msg))
+
+
+def start_restart():
+    """당근 끄기 → 대기 설정 적용 → 다시 켜기 (뒤에서). 게임 방식이면 실행기가 다시 켬"""
+    _last_launch[0] = time.time()   # 다시 켜는 동안 '준비 중'으로 보이게
+
+    def work():
+        if SESSION == "game":
+            try:
+                with open(os.path.join(DECK_DIR, ".carrot-restart"), "w") as f:
+                    f.write(str(time.time()))
+            except OSError as e:
+                log("다시 켜기 표시 실패: %s" % e)
+            stop_carrot()
+            return
+        stop_carrot()
+        try:
+            apply_pending()
+        except Exception as e:
+            log("설정 적용 실패: %s" % e)
+        _last_launch[0] = 0.0
+        launch_carrot()
+    threading.Thread(target=work, daemon=True).start()
+
+
+_restart_seen = [None]
+
+
+def mailbox_watch():
+    """앱이 우편함에 남긴 설정·'다시 켜기' 요청을 DroidDeck이 다시 깨어나면 바로 처리"""
+    while True:
+        time.sleep(2)
+        try:
+            p = mailbox_path()
+            if not p or not os.path.isfile(p):
+                continue
+            with open(p, encoding="utf-8") as f:
+                text = f.read().strip()
+            box = json.loads(text) if text else {}
+            if not isinstance(box, dict):
+                continue
+            req = box.get("restart")
+            n = merge_mailbox()
+            if req and req != _restart_seen[0]:
+                _restart_seen[0] = req
+                try:
+                    with open(p, "w", encoding="utf-8") as f:
+                        f.write(json.dumps({"changes": {}, "restartTaken": req, "at": int(time.time())}))
+                except OSError:
+                    pass
+                if carrot_state() == "off":
+                    apply_pending()
+                    if SESSION != "game":
+                        launch_carrot()
+                else:
+                    start_restart()
+                log("앱 우편함: 다시 켜기 요청 처리")
+            elif n and carrot_state() == "off":
+                apply_pending()
+        except Exception as e:
+            log("우편함 확인 실패: %s" % e)
+
+
+def merge_mailbox():
+    """우편함의 설정 변경을 대기 목록으로 옮기고 우편함을 비움. 반환: 옮긴 개수"""
+    p = mailbox_path()
+    if not p or not os.path.isfile(p):
+        return 0
+    try:
+        with open(p, encoding="utf-8") as f:
+            text = f.read().strip()
+        box = json.loads(text) if text else {}
+    except (OSError, ValueError):
+        return 0
+    changes = box.get("changes") if isinstance(box, dict) else None
+    if not isinstance(changes, dict) or not changes:
+        return 0
+    good = {k: v for k, v in changes.items() if check_setting(k, v)}
+    pending = read_pending()
+    pending.update(good)
+    write_pending(pending)
+    try:
+        with open(p, "w", encoding="utf-8") as f:   # 앱이 만든 파일이라 지우지 않고 내용만 비움
+            keep = {"changes": {}, "taken": box.get("id"), "at": int(time.time())}
+            if box.get("restart"):
+                keep["restart"] = box.get("restart")   # '다시 켜기' 요청은 우편함 감시가 처리
+            f.write(json.dumps(keep))
+    except OSError:
+        pass
+    return len(good)
+
+
 def apply_pending():
     """미뤄 둔 설정을 당근 설정 파일에 적용. 당근이 꺼져 있을 때만 호출해야 함. 반환: 적용한 개수"""
+    merge_mailbox()
     changes = read_pending()
     if not changes:
         return 0
@@ -486,6 +587,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlparse(self.path)
         if url.path == "/ping":
+            try:
+                if merge_mailbox() and carrot_state() == "off":
+                    apply_pending()
+            except Exception as e:
+                self.log_message("우편함 설정 처리 실패: %s", e)
             return self.send_json(200, {"ok": True, "app": "carrot-droiddeck-inbox", "version": VERSION, "inbox": INBOX_WIN,
                                         "carrot": carrot_state(), "installed": installed(), "progress": progress_text(), "deck": deck_ready(),
                                         "canLaunch": bool(SCRIPT) and os.path.isfile(SCRIPT), "session": SESSION,
@@ -587,32 +693,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(503, {"ok": False, "error": "carrot.sh 를 찾지 못했습니다. 설치 명령을 다시 실행하세요."})
             self.log_message("당근 켜기 요청 → %s", "실행" if started else state)
             return self.send_json(200, {"ok": True, "started": started, "carrot": state, "installed": installed()})
-        if url.path == "/restart" and SESSION == "game":
-            def work_game():
-                # 실행기가 당근이 꺼진 것을 보고 이 표시가 있으면 설정을 적용한 뒤 다시 켬
-                try:
-                    with open(os.path.join(DECK_DIR, ".carrot-restart"), "w") as f:
-                        f.write(str(time.time()))
-                except OSError as e:
-                    self.log_message("다시 켜기 표시 실패: %s", e)
-                stop_carrot()
-            _last_launch[0] = time.time()
-            threading.Thread(target=work_game, daemon=True).start()
-            self.log_message("당근 다시 켜기 요청 (게임 방식)")
-            return self.send_json(200, {"ok": True, "carrot": "preparing", "session": SESSION})
         if url.path == "/restart":
-            def work():
-                stop_carrot()
-                try:
-                    apply_pending()
-                except Exception as e:
-                    self.log_message("설정 적용 실패: %s", e)
-                _last_launch[0] = 0.0
-                launch_carrot()
-            _last_launch[0] = time.time()   # 다시 켜는 동안 '준비 중'으로 보이게
-            threading.Thread(target=work, daemon=True).start()
-            self.log_message("당근 다시 켜기 요청")
-            return self.send_json(200, {"ok": True, "carrot": "preparing"})
+            start_restart()
+            self.log_message("당근 다시 켜기 요청 (%s)", SESSION)
+            return self.send_json(200, {"ok": True, "carrot": "preparing", "session": SESSION})
         if url.path != "/upload":
             return self.send_json(404, {"ok": False, "error": "not found"})
         q = parse_qs(url.query)
@@ -674,6 +758,7 @@ def main():
         return
     os.makedirs(INBOX, exist_ok=True)
     httpd = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    threading.Thread(target=mailbox_watch, daemon=True).start()
     sys.stderr.write("[inbox] 받은편지함 수신기 시작: 127.0.0.1:%d → %s (%s)\n" % (PORT, INBOX_WIN, INBOX))
     try:
         httpd.serve_forever()
