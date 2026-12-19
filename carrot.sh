@@ -151,13 +151,6 @@ else
   warn "Proton 안에서 FEX 파일을 못 찾았습니다. Proton 자체 설정에 맡깁니다."
 fi
 
-# Steam Linux Runtime(대안 실행 경로) 찾기
-RUNTIME_ENTRY=""
-for r in "$STEAM_ROOT"/steamapps/common/SteamLinuxRuntime*; do
-  [ -x "$r/_v2-entry-point" ] && { RUNTIME_ENTRY="$r/_v2-entry-point"; break; }
-done
-[ -n "$RUNTIME_ENTRY" ] && info "대안 실행 경로(Steam Runtime) 있음: $(basename "$(dirname "$RUNTIME_ENTRY")")"
-
 export STEAM_COMPAT_CLIENT_INSTALL_PATH="$STEAM_ROOT"
 export STEAM_COMPAT_DATA_PATH="$COMPAT"
 export SteamAppId=0 SteamGameId=0
@@ -194,35 +187,32 @@ SHIM
 chmod +x "$BIN/xdg-open"
 export PATH="$BIN:$PATH"
 
-# Proton 실행 함수: 직접 실행 → 실패 시 Steam Runtime 경유로 재시도
-PROTON_VIA="direct"
-proton_run() {
-  if [ "$PROTON_VIA" = "runtime" ]; then
-    "$RUNTIME_ENTRY" --verb=waitforexitandrun -- python3 "$PROTON_DIR/proton" waitforexitandrun "$@"
-  else
-    python3 "$PROTON_DIR/proton" run "$@"
-  fi
-}
+# Proton 실행 함수
+# (Steam Runtime/pressure-vessel 경유는 proot에서 /proc/self/root 권한 문제로 동작하지 않아 직접 실행만 사용)
+proton_run() { python3 "$PROTON_DIR/proton" run "$@"; }
 
 if [ "$MODE" != "download" ]; then
 # =====================================================================
 step "Proton 동작 시험 (처음엔 가상 Windows를 만드느라 2~5분 걸립니다)"
 # =====================================================================
-test_proton() { proton_run 'C:\windows\system32\cmd.exe' /c "echo CARROT_PROTON_OK" 2>&1 | tee "$LOGDIR/proton-test.txt" | tail -n 5; grep -q CARROT_PROTON_OK "$LOGDIR/proton-test.txt"; }
+# DroidDeck은 프로그램 실행을 droiddeck-spawn으로 감싸서 Windows 프로그램의 화면 출력이
+# 터미널로 안 넘어올 수 있습니다. 그래서 '파일을 만들게 해서' 동작 여부를 확인합니다.
+MARK="$PFX/drive_c/carrot_proton_test.txt"
+rm -f "$MARK"
+proton_run 'C:\windows\system32\cmd.exe' /c 'echo CARROT_PROTON_OK>C:\carrot_proton_test.txt' > "$LOGDIR/proton-test.txt" 2>&1
+rc=$?
+tail -n 8 "$LOGDIR/proton-test.txt"
+info "Proton 종료 코드: $rc"
+for i in $(seq 1 12); do [ -f "$MARK" ] && break; sleep 5; done   # 최대 1분 대기
 
-if test_proton; then
-  ok "Proton이 스팀 밖에서도 정상 동작합니다."
-elif [ -n "$RUNTIME_ENTRY" ]; then
-  warn "직접 실행이 실패해서 Steam Runtime 경유로 다시 시도합니다."
-  PROTON_VIA="runtime"
-  test_proton || fail "Proton을 스팀 밖에서 실행하지 못했습니다." \
-    "README의 '방법 B'를 따라 해 주세요. 설치 파일만 받기: bash ~/carrot.sh download"
-  ok "Steam Runtime 경유로 동작합니다."
+if grep -q CARROT_PROTON_OK "$MARK" 2>/dev/null || grep -q CARROT_PROTON_OK "$LOGDIR/proton-test.txt"; then
+  ok "Proton이 스팀 밖에서도 Windows 프로그램을 실행합니다. (위의 'Failed to connect to Steam', 'Bad file descriptor'는 무시해도 됩니다)"
+elif [ -d "$PFX/drive_c/windows/system32" ]; then
+  warn "시험 파일은 안 생겼지만 가상 Windows는 만들어졌습니다. 설치를 계속 시도합니다."
 else
-  fail "Proton을 스팀 밖에서 실행하지 못했습니다." \
-    "README의 '방법 B'를 따라 해 주세요. 설치 파일만 받기: bash ~/carrot.sh download"
+  fail "Proton이 가상 Windows를 만들지 못했습니다." \
+    "bash ~/carrot.sh debug 로 다시 실행해 보고, 그래도 안 되면 README의 '방법 B'(설치 파일만 받기: bash ~/carrot.sh download)를 따라 해 주세요."
 fi
-[ -d "$PFX/drive_c" ] || fail "가상 Windows 폴더($PFX)가 만들어지지 않았습니다." "bash ~/carrot.sh debug 로 다시 실행해 로그를 확인하세요."
 ok "가상 Windows 준비 완료: $PFX"
 
 if [ "$MODE" = "doctor" ]; then

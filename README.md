@@ -121,7 +121,7 @@ bash ~/carrot.sh
 | --- | --- | --- |
 | 1단계 | python3 없음 | `apt-get update && apt-get install -y python3` |
 | 2단계 | Proton 미설치 | Steam → 라이브러리 → 도구 → **Proton Experimental (ARM64)** 설치 |
-| 3단계 | Proton을 Steam 밖에서 못 띄움 | 아래 **방법 B** |
+| 3단계 | 가상 Windows를 못 만듦 | `bash ~/carrot.sh debug` 후 그래도 안 되면 아래 **방법 B** |
 | 4~5단계 | 인터넷 / GitHub 요청 한도 | 잠시 후 다시 실행 (다운로드는 이어받기됨) |
 | 6단계 | 조용한 설치 실패 | `bash ~/carrot.sh debug` 후 그래도 안 되면 **방법 B** |
 | 7단계 | 앱이 바로 꺼짐 | `bash ~/carrot.sh debug` → `~/carrot/logs/steam-0.log` 확인 |
@@ -170,9 +170,10 @@ rm -rf ~/carrot ~/carrot.sh
    Proton 안의 FEX(x86 → ARM 번역기) DLL(`libwow64fex.dll`, `libarm64ecfex.dll`)이 있으면 `HODLL`/`HODLL64`로 명시.
    설치 파일(NSIS)은 32비트 x86, 앱(Electron)은 64비트 x64라서 둘 다 FEX를 거칩니다.
 3. **Steam 밖에서 Proton 실행**: `STEAM_COMPAT_CLIENT_INSTALL_PATH`(Steam 폴더), `STEAM_COMPAT_DATA_PATH=~/carrot/compat`
-   를 설정하고 `python3 proton run …` 으로 `cmd.exe /c echo` 를 먼저 시험합니다.
-   실패하면 `SteamLinuxRuntime*/_v2-entry-point --verb=waitforexitandrun` 경유로 한 번 더 시도하고,
-   그래도 안 되면 방법 B를 안내합니다.
+   를 설정하고 `python3 proton run …` 으로 실행합니다. DroidDeck은 실행을 `droiddeck-spawn`으로 감싸서
+   Windows 프로그램의 화면 출력이 터미널로 안 넘어올 수 있으므로, `cmd.exe`가 **시험 파일을 만들게 해서** 동작을 확인합니다.
+   이때 나오는 `Failed to connect to Steam`, `droiddeck-spawn: … Bad file descriptor` 는 무시해도 됩니다.
+   (Steam Runtime/pressure-vessel 경유 실행은 proot에서 `/proc/self/root` 권한 문제로 동작하지 않아 쓰지 않습니다.)
 4. **설치 파일 고르기**: 당근망가번역기의 electron-builder 설정(`artifactName`)에 따라 Windows 설치 파일 이름은
    `CarrotMangaTranslator-Setup-v<버전>.exe` 입니다. Releases API의 `browser_download_url` 중
    정확히 이 패턴으로 **끝나는** 것만 고릅니다(`.exe.blockmap`, `latest.yml`, macOS DMG/ZIP, 폰트 모델 릴리스 제외).
