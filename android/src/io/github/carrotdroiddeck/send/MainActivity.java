@@ -831,22 +831,71 @@ public class MainActivity extends Activity {
         return null;
     }
 
+    /** '모든 파일 접근' 허용됨? (폴더 선택 방식은 폰이 '개인정보 보호' 로 막는 경우가 있어서 이쪽이 기본) */
+    boolean allFiles() {
+        return Build.VERSION.SDK_INT >= 30 && android.os.Environment.isExternalStorageManager();
+    }
+
+    boolean canFixDeck() {
+        return allFiles() || deckTree() != null;
+    }
+
+    boolean waitingAllFiles = false;
+
+    void openAllFilesSettings() {
+        getSharedPreferences("app", MODE_PRIVATE).edit().putBoolean("deck_files_asked", true).apply();
+        waitingAllFiles = true;
+        try {
+            startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:" + getPackageName())));
+            Toast.makeText(this, "'모든 파일 접근 허용' 을 켜고 뒤로 가기를 누르세요", Toast.LENGTH_LONG).show();
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                Toast.makeText(this, "목록에서 '당근만화번역기' 를 찾아 켜고 뒤로 가기를 누르세요", Toast.LENGTH_LONG).show();
+            } catch (Exception e2) {
+                waitingAllFiles = false;
+                Toast.makeText(this, "설정 화면을 열 수 없어요.", Toast.LENGTH_LONG).show();
+                runAfterDeckTree();
+            }
+        }
+    }
+
+    /** 허용 화면에서 돌아왔을 때 (onResume) */
+    void onAllFilesReturn() {
+        waitingAllFiles = false;
+        if (!allFiles()) {
+            Toast.makeText(this, "허용이 안 됐어요. 나중에 설정 → DroidDeck 게임으로 바로 실행 → 폴더 허용하기 에서 할 수 있어요.", Toast.LENGTH_LONG).show();
+            runAfterDeckTree();
+            return;
+        }
+        net.execute(() -> {
+            String fixed = repairDeckFolder();
+            main.post(() -> {
+                Toast.makeText(this, fixed != null ? fixed : "허용됐어요. 이제 당근 폴더는 앱이 알아서 챙겨요.", Toast.LENGTH_LONG).show();
+                if ("deckgame".equals(currentSection)) renderSection();
+                runAfterDeckTree();
+            });
+        });
+    }
+
     /** 게임 방식인데 폴더 권한이 없고 아직 안 물어봤으면 true */
     boolean needDeckFolderAsk() {
-        return Build.VERSION.SDK_INT >= 26 && deckTree() == null
-                && !getSharedPreferences("app", MODE_PRIVATE).getBoolean("deck_tree_asked", false);
+        return Build.VERSION.SDK_INT >= 30 && !canFixDeck()
+                && !getSharedPreferences("app", MODE_PRIVATE).getBoolean("deck_files_asked", false);
     }
 
     void askDeckFolder(Runnable after) {
         afterDeckTree = after;
         new AlertDialog.Builder(this)
                 .setTitle("한 번만 허용해 주세요")
-                .setMessage("당근 폴더(Download › CarrotMangaTranslator)를 이 앱이 고칠 수 있게 허용하면, "
+                .setMessage("이 앱이 폰 저장소의 당근 폴더(Download › CarrotMangaTranslator)를 고칠 수 있게 허용하면, "
                         + "앞으로 'exe 가 없습니다' 같은 오류를 앱이 알아서 고쳐요. 터미널이 필요 없어요.\n\n"
-                        + "다음 화면에서 아래쪽 [이 폴더 사용] → [허용] 두 번만 누르세요.")
-                .setPositiveButton("허용하러 가기", (d, w) -> openDeckTreePicker())
+                        + "다음 화면에서 [모든 파일 접근 허용] 스위치를 켜고 뒤로 가기만 누르세요.\n"
+                        + "(이 앱은 당근 폴더만 고쳐요. 다른 파일은 건드리지 않아요.)")
+                .setPositiveButton("허용하러 가기", (d, w) -> openAllFilesSettings())
                 .setNegativeButton("나중에", (d, w) -> {
-                    getSharedPreferences("app", MODE_PRIVATE).edit().putBoolean("deck_tree_asked", true).apply();
+                    getSharedPreferences("app", MODE_PRIVATE).edit().putBoolean("deck_files_asked", true).apply();
                     runAfterDeckTree();
                 })
                 .setCancelable(false)
@@ -860,7 +909,7 @@ public class MainActivity extends Activity {
     }
 
     void openDeckTreePicker() {
-        getSharedPreferences("app", MODE_PRIVATE).edit().putBoolean("deck_tree_asked", true).apply();
+        getSharedPreferences("app", MODE_PRIVATE).edit().putBoolean("deck_files_asked", true).apply();
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
@@ -983,6 +1032,7 @@ public class MainActivity extends Activity {
      * - carrot-linux.txt / data-root.txt 가 없으면 기본값으로 만듦
      */
     synchronized String repairDeckFolder() {
+        if (allFiles()) return repairDeckFolderFiles();
         Uri tree = deckTree();
         byte[] launcher = bundledLauncher();
         if (tree == null || launcher == null) return null;
@@ -1008,6 +1058,46 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {
         }
         return done.isEmpty() ? null : "당근 폴더를 고쳤어요: " + String.join(", ", done);
+    }
+
+
+    /** '모든 파일 접근' 으로 직접 파일을 고침 (repairDeckFolder 와 같은 일) */
+    String repairDeckFolderFiles() {
+        byte[] launcher = bundledLauncher();
+        java.io.File dir = new java.io.File(android.os.Environment.getExternalStorageDirectory(), "Download/CarrotMangaTranslator");
+        if (launcher == null || !dir.isDirectory()) return null;
+        List<String> done = new ArrayList<>();
+        try {
+            java.io.File exe = new java.io.File(dir, DECK_EXE), app = new java.io.File(dir, DECK_APP_EXE);
+            if (exe.isFile() && !app.exists() && exe.length() > 5_000_000L && exe.renameTo(app)) done.add("당근 본체 정리");
+            boolean same = false;
+            if (exe.isFile() && exe.length() == launcher.length) {
+                try (InputStream in = new java.io.FileInputStream(exe)) { same = java.util.Arrays.equals(readAllBytes(in), launcher); }
+            }
+            if (!same && putFile(dir, DECK_EXE, launcher)) done.add("실행기 최신으로");
+            if (!new java.io.File(dir, "carrot-linux.txt").exists()
+                    && putFile(dir, "carrot-linux.txt", "/root/carrot.sh\n/root\n/root/carrot/bin/xdg-open\n".getBytes("UTF-8")))
+                done.add("연결 정보");
+            if (!new java.io.File(dir, "data-root.txt").exists()
+                    && putFile(dir, "data-root.txt", "Z:\\root\\carrot\\compat\\pfx\\drive_c\\CarrotMangaTranslator\\data\n".getBytes("UTF-8")))
+                done.add("데이터 위치");
+        } catch (Exception ignored) {
+        }
+        return done.isEmpty() ? null : "당근 폴더를 고쳤어요: " + String.join(", ", done);
+    }
+
+    /** 새 파일에 다 쓴 다음 바꿔 끼움 (실행 중인 파일도 안전) */
+    static boolean putFile(java.io.File dir, String name, byte[] data) {
+        java.io.File tmp = new java.io.File(dir, name + ".new"), dst = new java.io.File(dir, name);
+        try {
+            try (OutputStream os = new java.io.FileOutputStream(tmp)) { os.write(data); }
+            if (tmp.renameTo(dst)) return true;
+            dst.delete();
+            return tmp.renameTo(dst);
+        } catch (Exception e) {
+            tmp.delete();
+            return false;
+        }
     }
 
     /** 우편함 파일들을 미리 만들어 둠 (carrot.sh 는 파일이 있을 때만 씀) */
@@ -1657,7 +1747,7 @@ public class MainActivity extends Activity {
     boolean openDeckLink() {
         // 실행 전에 폰 저장소의 당근 폴더(실행기 등)를 먼저 고침. 권한이 없으면 한 번만 물어봄
         if (needDeckFolderAsk()) { askDeckFolder(this::openDeckLinkNow); return true; }
-        if (deckTree() != null) {
+        if (canFixDeck()) {
             net.execute(() -> {
                 String fixed = repairDeckFolder();
                 main.post(() -> {
@@ -1766,13 +1856,14 @@ public class MainActivity extends Activity {
             addFull(k0, run, 48, 10);
         }
 
-        LinearLayout kf = card(c, "폴더 자동 고침" + (deckTree() != null ? "  ✔ 켜짐" : ""));
-        kf.addView(text(deckTree() != null
+        LinearLayout kf = card(c, "폴더 자동 고침" + (canFixDeck() ? "  ✔ 켜짐" : ""));
+        kf.addView(text(canFixDeck()
                 ? "당근을 열 때마다 앱이 실행기를 최신으로 맞추고, 'exe 가 없습니다' 같은 오류를 알아서 고쳐요."
-                : "당근 폴더를 한 번만 허용하면, 실행기 오류를 앱이 알아서 고쳐요. ([이 폴더 사용] → [허용])", 14, DIM, false));
-        Button fb = button(deckTree() != null ? "지금 점검하기" : "폴더 허용하기", deckTree() != null ? CARD : ACCENT, deckTree() != null ? TEXT : Color.WHITE, 48);
+                : "한 번만 허용하면 실행기 오류를 앱이 알아서 고쳐요. (모든 파일 접근 허용 스위치 켜기 → 뒤로)", 14, DIM, false));
+        boolean fix = canFixDeck();
+        Button fb = button(fix ? "지금 점검하기" : "폴더 허용하기", fix ? CARD : ACCENT, fix ? TEXT : Color.WHITE, 48);
         fb.setOnClickListener(v -> {
-            if (deckTree() == null) { afterDeckTree = null; openDeckTreePicker(); return; }
+            if (!canFixDeck()) { afterDeckTree = null; openAllFilesSettings(); return; }
             net.execute(() -> { String f = repairDeckFolder(); main.post(() -> Toast.makeText(this, f != null ? f : "이상 없어요 ✔", Toast.LENGTH_LONG).show()); });
         });
         addFull(kf, fb, 48, 10);
@@ -2345,7 +2436,8 @@ public class MainActivity extends Activity {
         if (deckLinkOpenedAt > 0 && !inApp && System.currentTimeMillis() - deckLinkOpenedAt > 1500) enterApp();
         main.removeCallbacks(pingLoop);
         pingLoop.run();
-        if (deckTree() != null) net.execute(() -> {
+        if (waitingAllFiles) onAllFilesReturn();
+        else if (canFixDeck()) net.execute(() -> {
             String f = repairDeckFolder();
             if (f != null) main.post(() -> Toast.makeText(this, f, Toast.LENGTH_SHORT).show());
         });
