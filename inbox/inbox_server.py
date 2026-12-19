@@ -22,7 +22,7 @@ import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-VERSION = 14
+VERSION = 15
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 INBOX = os.path.abspath(ARGS[0] if ARGS else "./CarrotInbox")
 PORT = int(ARGS[1]) if len(ARGS) > 1 else 38517
@@ -889,31 +889,45 @@ PROGRESS_JS = r"""
 
 
 CARROT_IMAGE_EXT = (".png", ".jpg", ".jpeg", ".webp")   # 당근이 폴더에서 가져가는 그림 (그 밖의 파일은 무시됨)
+CARROT_FILE_EXT = (".zip", ".cbz", ".rar", ".cbr", ".pdf")  # 당근이 파일 하나로 가져가는 것 (하나씩 따로)
 
 
-def check_job_folder(folder_win):
-    """당근에 넘기기 전에 폴더 안을 직접 봄 → 그림이 없으면 알아듣기 쉬운 이유로 실패"""
+def job_sources(folder_win):
+    """당근에 넘길 것: 그림이 있으면 폴더 하나, 없으면 ZIP·PDF 등 파일 하나하나"""
     if not folder_win[:2].upper() == "Z:":
-        return
+        return [folder_win]
     unix = folder_win[2:].replace("\\", "/")
     if not os.path.isdir(unix):
+        if os.path.isfile(unix):
+            return [folder_win]
         raise RuntimeError("원고 폴더를 찾지 못했어요: %s" % unix)
-    names = sorted(os.listdir(unix))
-    good = [n for n in names if n.lower().endswith(CARROT_IMAGE_EXT) and not n.startswith(".")]
-    if good:
-        return
+    names = sorted(n for n in os.listdir(unix) if not n.startswith("."))
+    if any(n.lower().endswith(CARROT_IMAGE_EXT) for n in names):
+        return [folder_win]
+    files = [folder_win.rstrip("\\") + "\\" + n for n in names if n.lower().endswith(CARROT_FILE_EXT)]
+    if files:
+        return files
     if not names:
         raise RuntimeError("원고 폴더가 비어 보여요 (DroidDeck이 폰 파일을 못 보는 중일 수 있어요): %s" % unix)
-    raise RuntimeError("당근이 읽을 수 있는 그림(jpg·png·webp)이 없어요. 폴더 안: %s" % ", ".join(names[:6]))
+    raise RuntimeError("당근이 읽을 수 있는 그림(jpg·png·webp)이나 ZIP·PDF가 없어요. 폴더 안: %s" % ", ".join(names[:6]))
 
 
 def remote_start(folder_win, title):
-    check_job_folder(folder_win)
-    with remote_lock:   # 같은 폴더가 이미 진행 중이면 또 시작하지 않음
+    sources = job_sources(folder_win)
+    first = None
+    for i, src in enumerate(sources):
+        t = title if len(sources) == 1 else "%s - %d" % (title, i + 1)
+        jid = _remote_start_one(src, t)
+        first = first or jid
+    return first
+
+
+def _remote_start_one(folder_win, title):
+    with remote_lock:   # 같은 것이 이미 진행 중이면 또 시작하지 않음
         for j in remote_jobs.values():
             if j.get("folder") == folder_win and j["state"] in ("queued", "import", "translate"):
                 return j["id"]
-    job_id = "j%d" % int(time.time() * 1000)
+    job_id = "j%d%03d" % (int(time.time() * 1000), int.from_bytes(os.urandom(2), "big") % 1000)
     args = json.dumps([job_id, folder_win, title, REMOTE_WORK], ensure_ascii=False)[1:-1]
     cdp_eval(REMOTE_JS % args, timeout=30)
     with remote_lock:
