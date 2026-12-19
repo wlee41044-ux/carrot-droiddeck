@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import shutil
 import subprocess
 import sys
@@ -21,7 +22,7 @@ import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-VERSION = 5
+VERSION = 6
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 INBOX = os.path.abspath(ARGS[0] if ARGS else "./CarrotInbox")
 PORT = int(ARGS[1]) if len(ARGS) > 1 else 38517
@@ -33,6 +34,9 @@ LOGDIR = os.environ.get("CARROT_LOGDIR", "")      # carrot.sh 로그 폴더 (진
 DECK_DIR = os.environ.get("CARROT_DECK_DIR", "")  # DroidDeck '게임'용 사본 위치 (carrot.sh deck)
 INBOX_WIN = os.environ.get("CARROT_INBOX_WIN", "C:\\CarrotInbox")
 CONFIG = os.environ.get("CARROT_CONFIG", "")   # carrot.sh 설정 파일 (~/carrot/config)
+SESSION = os.environ.get("CARROT_SESSION", "desktop")  # desktop: 데스크톱에서 켬 / game: DroidDeck 게임 방식(실행기)에서 켬
+LOGIN_FILE = os.environ.get("CARROT_LOGIN_FILE", "")   # Claude·Codex 로그인 주소 (xdg-open 도우미가 씀)
+APP_EXE_MARK = "carrotmangatranslator-app.exe"         # 게임 방식의 진짜 당근 (실행기 뒤에서 실행)
 MAX_BYTES = 80 * 1024 * 1024
 ALLOWED_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif", ".heic", ".heif", ".tif", ".tiff", ".zip", ".cbz", ".pdf"}
 # Windows에서 쓸 수 없는 글자와 제어 문자 제거
@@ -89,7 +93,7 @@ _last_launch = [0.0]
 _exe_seen_since = [0.0]
 _renderer_seen_since = [0.0]
 _win_cache = [0.0, False]
-SCRIPT_SKIP_MODES = {"stop", "inbox", "helper", "deck", "log", "url", "mobile", "autostart", "shortcut", "doctor", "download"}
+SCRIPT_SKIP_MODES = {"stop", "inbox", "helper", "deck", "game", "log", "url", "mobile", "autostart", "shortcut", "doctor", "download"}
 
 
 def scan_processes():
@@ -111,7 +115,7 @@ def scan_processes():
         if not parts:
             continue
         line = " ".join(parts).lower()
-        if EXE_MARK in line:
+        if EXE_MARK in line or APP_EXE_MARK in line:
             exe = True
             if "--type=renderer" in line:
                 renderer = True   # Electron 이 창 내용을 그리기 시작함
@@ -191,6 +195,23 @@ def progress_text():
     return (step + ("\n" + last if last else "")).strip()[:300]
 
 
+def login_info():
+    """최근(15분 안) 당근이 연 로그인 주소 → 폰 앱이 '로그인 창 열기'로 보여 줌"""
+    if not LOGIN_FILE:
+        return None
+    try:
+        st = os.stat(LOGIN_FILE)
+        if time.time() - st.st_mtime > 15 * 60:
+            return None
+        with open(LOGIN_FILE, encoding="utf-8", errors="replace") as f:
+            url = f.read().strip().splitlines()[0].strip()
+    except (OSError, IndexError):
+        return None
+    if not re.match(r"^https?://", url) or len(url) > 4096:
+        return None
+    return {"url": url, "at": int(st.st_mtime)}
+
+
 def deck_ready():
     return bool(DECK_DIR) and os.path.isfile(os.path.join(DECK_DIR, "CarrotMangaTranslator.exe"))
 
@@ -243,7 +264,35 @@ def launch_carrot():
         return True, "preparing"
 
 
+def game_app_pids():
+    out = []
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit() or int(pid) == os.getpid():
+            continue
+        try:
+            with open("/proc/%s/cmdline" % pid, "rb") as f:
+                line = f.read().replace(b"\0", b" ").decode("utf-8", "replace").lower()
+        except OSError:
+            continue
+        if APP_EXE_MARK in line:
+            out.append(int(pid))
+    return out
+
+
 def stop_carrot():
+    if SESSION == "game":
+        # 게임 방식: 진짜 당근(-app.exe)만 끔. 실행기는 남아서 다시 켬 (carrot.sh stop 은 세션 전체를 꺼 버림)
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            for pid in game_app_pids():
+                try:
+                    os.kill(pid, sig)
+                except OSError:
+                    pass
+            for _ in range(10):
+                if not game_app_pids():
+                    return True
+                time.sleep(1)
+        return not game_app_pids()
     if SCRIPT and os.path.isfile(SCRIPT):
         try:
             subprocess.run(["bash", SCRIPT, "stop"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -437,7 +486,8 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/ping":
             return self.send_json(200, {"ok": True, "app": "carrot-droiddeck-inbox", "version": VERSION, "inbox": INBOX_WIN,
                                         "carrot": carrot_state(), "installed": installed(), "progress": progress_text(), "deck": deck_ready(),
-                                        "canLaunch": bool(SCRIPT) and os.path.isfile(SCRIPT)})
+                                        "canLaunch": bool(SCRIPT) and os.path.isfile(SCRIPT), "session": SESSION,
+                                        "login": login_info()})
         if url.path == "/settings":
             return self.send_json(200, settings_json())
         if url.path == "/deck":
@@ -526,12 +576,28 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(503, {"ok": False, "error": "carrot.sh 를 찾지 못했습니다."})
             self.log_message("DroidDeck 게임용 사본 준비 시작")
             return self.send_json(200, {"ok": True, "status": "running"})
+        if url.path == "/launch" and SESSION == "game":
+            # 게임 방식에서는 DroidDeck이 실행기를 켜야 함 (앱이 DroidDeck 게임 링크를 엶)
+            return self.send_json(200, {"ok": True, "started": False, "carrot": carrot_state(), "session": SESSION, "installed": installed()})
         if url.path == "/launch":
             started, state = launch_carrot()
             if state == "no-script":
                 return self.send_json(503, {"ok": False, "error": "carrot.sh 를 찾지 못했습니다. 설치 명령을 다시 실행하세요."})
             self.log_message("당근 켜기 요청 → %s", "실행" if started else state)
             return self.send_json(200, {"ok": True, "started": started, "carrot": state, "installed": installed()})
+        if url.path == "/restart" and SESSION == "game":
+            def work_game():
+                # 실행기가 당근이 꺼진 것을 보고 이 표시가 있으면 설정을 적용한 뒤 다시 켬
+                try:
+                    with open(os.path.join(DECK_DIR, ".carrot-restart"), "w") as f:
+                        f.write(str(time.time()))
+                except OSError as e:
+                    self.log_message("다시 켜기 표시 실패: %s", e)
+                stop_carrot()
+            _last_launch[0] = time.time()
+            threading.Thread(target=work_game, daemon=True).start()
+            self.log_message("당근 다시 켜기 요청 (게임 방식)")
+            return self.send_json(200, {"ok": True, "carrot": "preparing", "session": SESSION})
         if url.path == "/restart":
             def work():
                 stop_carrot()

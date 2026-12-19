@@ -148,9 +148,9 @@ inbox_version() { curl -fsS -m 2 "http://127.0.0.1:$INBOX_PORT/ping" 2>/dev/null
 inbox_env() {  # 도우미(inbox_server.py)에 넘기는 값
   env CARROT_CONFIG="$CONF" CARROT_INBOX_WIN="$INBOX_WIN" CARROT_SCRIPT="$SELF_PATH" \
       CARROT_DATA="$APP_DIR/data" CARROT_APP_EXE="$APP_EXE" CARROT_PENDING="$PENDING_SETTINGS" CARROT_LOGDIR="$LOGDIR" \
-      CARROT_DECK_DIR="$DECK_DIR" "$@"
+      CARROT_DECK_DIR="$DECK_DIR" CARROT_SESSION="${CARROT_SESSION:-desktop}" CARROT_LOGIN_FILE="$URLFILE" "$@"
 }
-HELPER_VERSION=5
+HELPER_VERSION=6
 # 이 스크립트 자동 업데이트: 새 파일로 바꿔치기(mv)만 하므로 지금 실행 중인 것은 그대로, 다음 실행부터 새 버전
 self_update() {
   local tmp="$SELF_PATH.new"
@@ -194,6 +194,33 @@ apply_pending_settings() {
 }
 
 
+# Claude·Codex 로그인 등에서 '브라우저 열기'를 요청하면 폰 브라우저로 넘기는 도우미
+# (DroidDeck 자체 기능 droiddeck-open-url 사용 + 주소를 파일에 남겨 폰 앱에도 표시)
+write_open_shim() {
+cat > "$BIN/xdg-open" <<'SHIM'
+#!/usr/bin/env bash
+url="$1"
+printf '%s\n' "$url" > "$HOME/carrot/login-url.txt"
+case "$url" in http://*|https://*)
+  if [ -x /usr/local/bin/droiddeck-open-url ] && /usr/local/bin/droiddeck-open-url "$url" >/dev/null 2>&1; then exit 0; fi ;;
+esac
+msg="
+************************************************************
+ 브라우저 열기 요청이 왔습니다. 당근만화번역기 앱의 '로그인 창 열기'를 누르거나
+ 아래 주소를 폰 브라우저(크롬 등)에 붙여넣어 로그인하세요. (다시 보기: bash ~/carrot.sh url)
+
+ $url
+************************************************************"
+{ printf '%s\n' "$msg" > /dev/tty; } 2>/dev/null || printf '%s\n' "$msg" >&2
+self_dir=$(cd "$(dirname "$0")" && pwd)
+real=$(PATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vx "$self_dir" | paste -sd:) command -v xdg-open)
+[ -n "$real" ] && "$real" "$url" >/dev/null 2>&1 &
+command -v termux-open-url >/dev/null 2>&1 && termux-open-url "$url" >/dev/null 2>&1 &
+exit 0
+SHIM
+chmod +x "$BIN/xdg-open"
+}
+
 # ---------------------------------------------------------------- 남은 프로그램 정리
 # Ctrl+Z 등으로 일시정지된 이전 실행이 있으면 Wine(wineserver)이 얼어서 새 실행이 끝없이 기다립니다.
 WINE_PAT='wineserver|wine64|wine-preloader|/wine |/wine$|\.exe|/proton |steam\.exe|winedevice|services\.exe|explorer\.exe'
@@ -219,7 +246,7 @@ kill_all_carrot() {
 # DroidDeck은 '게임 추가'로 고른 .exe를 자체 Proton으로 데스크톱 없이 실행하고, droiddeck://game/<번호> 링크로 바깥 앱에서도 켤 수 있음.
 # DroidDeck의 exe 선택 창은 폰 저장소만 보여 주므로, 앱 프로그램만 폰 저장소에 복사하고 데이터는 리눅스 안 그대로 Z: 경로로 가리킴.
 DECK_OPTIONS="--no-sandbox --disable-gpu --disable-gpu-compositing --disable-gpu-sandbox --carrot-renderer-recovery"
-DECK_LAUNCHER_VERSION=1   # deck/launcher.c 를 바꾸면 올림 (사본 다시 만듦)
+DECK_LAUNCHER_VERSION=2   # deck/launcher.c 를 바꾸면 올림 (사본 다시 만듦)
 deck_stamp() { printf 'L%s ' "$DECK_LAUNCHER_VERSION"; stat -c '%s.%Y' "$APP_DIR/$APP_EXE_NAME" "$APP_DIR/resources/app.asar" 2>/dev/null | tr '\n' ' '; }
 # 실행기: 남은 데이터 락을 치우고 당근(CarrotMangaTranslator-app.exe)을 옵션과 함께 실행 (deck/launcher.c)
 get_deck_launcher() {
@@ -242,6 +269,7 @@ deck_sync() {  # 반환: 0 성공, 1 실패(이유 출력)
   rm -f "$HOME/Storage/Download/.carrot-write-test"
   mkdir -p "$DECK_DIR/Inbox" || return 1
   get_deck_launcher || { say "실행기(CarrotLauncher.exe)를 받지 못했습니다. 인터넷 연결을 확인하세요."; return 1; }
+  get_inbox_server >/dev/null 2>&1   # 게임 방식에서 쓸 앱 도우미도 최신으로
   if [ "$(cat "$DECK_DIR/.carrot-sync" 2>/dev/null)" != "$(deck_stamp)" ]; then
     say "당근 프로그램을 폰 저장소로 복사합니다 (처음엔 몇 분 걸려요)…"
     local item
@@ -261,6 +289,9 @@ deck_sync() {  # 반환: 0 성공, 1 실패(이유 출력)
   # 데이터는 리눅스 안의 원래 폴더를 그대로 사용 (작품·모델·설정 공유)
   printf '%s' "$(winpath "$APP_DIR/data")" > "$DECK_DIR/data-root.txt"
   printf '%s\n' "$DECK_OPTIONS" > "$DECK_DIR/실행옵션.txt"
+  # 실행기(게임 방식)가 쓰는 리눅스 쪽 정보: carrot.sh 위치 / HOME / 브라우저 도우미
+  write_open_shim
+  printf '%s\n%s\n%s\n' "$SELF_PATH" "$HOME" "$BIN/xdg-open" > "$DECK_DIR/carrot-linux.txt"
   return 0
 }
 
@@ -339,11 +370,27 @@ fit_window_bg() {
 
 # 폰 저장소 사본(DroidDeck 게임용)을 알아서 만들고 최신으로 유지 (백그라운드, 데스크톱 없이 켜기용)
 auto_deck() {
+  # 게임 방식으로 당근이 켜져 있으면(파일 사용 중) 사본을 건드리지 않음
+  ps -eo args= 2>/dev/null | grep -qi 'carrotmangatranslator-app\.exe' && return 0
   [ -f "$APP_DIR/$APP_EXE_NAME" ] && [ -d "$HOME/Storage/Download" ] && [ -w "$HOME/Storage/Download" ] || return 0
   [ "$(cat "$DECK_DIR/.carrot-sync" 2>/dev/null)" = "$(deck_stamp)" ] && [ -f "$DECK_DIR/data-root.txt" ] && return 0
   [ "$(cat "$LOGDIR/deck.status" 2>/dev/null)" = running ] && [ -n "$(find "$LOGDIR/deck.status" -mmin -30 2>/dev/null)" ] && return 0
   setsid nohup bash "$SELF_PATH" deck >"$LOGDIR/deck.log" 2>&1 </dev/null &
 }
+
+# DroidDeck 게임 방식: 실행기(CarrotMangaTranslator.exe)가 당근을 켜기 직전에 부름
+#   대기 중인 설정 적용 + 폰 앱 도우미 켜기 (데스크톱이 없어도 앱이 '연결됨'이 되도록)
+if [ "$MODE" = game ]; then
+  write_open_shim
+  apply_pending_settings >/dev/null 2>&1
+  CARROT_SESSION=game
+  # 빨리 끝내야 당근이 늦게 뜨지 않음: 이미 받아 둔 도우미가 있으면 다시 받지 않음 (새 버전은 데스크톱/deck 때 받음)
+  [ -s "$BIN/inbox_server.py" ] && get_inbox_server() { :; }
+  pkill -f 'inbox_server\.py' 2>/dev/null   # 데스크톱용으로 켜져 있던 도우미가 남아 있으면 게임용으로 새로
+  command -v python3 >/dev/null 2>&1 && command -v curl >/dev/null 2>&1 && start_inbox >>"$LOGDIR/inbox.log" 2>&1
+  : > "$DECK_DIR/.carrot-game-done"
+  exit 0
+fi
 
 # 자동 실행으로 켜진 경우: 설정에서 꺼져 있으면 바로 종료
 if [ "$MODE" = autorun ] || [ "$MODE" = helper ]; then
@@ -533,28 +580,7 @@ if [ "$MODE" = "debug" ]; then
   info "debug 모드: 자세한 로그를 $LOGDIR/steam-0.log 에 남깁니다."
 fi
 
-# Claude 로그인 등에서 '브라우저 열기'를 요청하면 주소를 화면/파일에 표시하는 도우미
-cat > "$BIN/xdg-open" <<'SHIM'
-#!/usr/bin/env bash
-url="$1"
-printf '%s\n' "$url" > "$HOME/carrot/login-url.txt"
-msg="
-************************************************************
- 브라우저 열기 요청이 왔습니다. 아래 주소를 폰 브라우저(크롬 등)에
- 붙여넣어 로그인하세요. (다시 보기: bash ~/carrot.sh url)
-
- $url
-************************************************************"
-{ printf '%s\n' "$msg" > /dev/tty; } 2>/dev/null || printf '%s\n' "$msg" >&2
-# 리눅스 쪽 진짜 브라우저 / 안드로이드 브라우저가 열리면 사용
-self_dir=$(cd "$(dirname "$0")" && pwd)
-real=$(PATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vx "$self_dir" | paste -sd:) command -v xdg-open)
-[ -n "$real" ] && "$real" "$url" >/dev/null 2>&1 &
-command -v termux-open-url >/dev/null 2>&1 && termux-open-url "$url" >/dev/null 2>&1 &
-[ -x /system/bin/am ] && /system/bin/am start -a android.intent.action.VIEW -d "$url" >/dev/null 2>&1 &
-exit 0
-SHIM
-chmod +x "$BIN/xdg-open"
+write_open_shim
 export PATH="$BIN:$PATH"
 
 # Proton 실행 함수

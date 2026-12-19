@@ -6,9 +6,12 @@
  * "데이터 락 오류 (owner-data-root-mismatch)"로 멈춥니다.
  *
  * 이 실행기는:
+ *   0) 리눅스 쪽 carrot.sh game 을 불러 폰 앱 도우미를 켜고(앱이 '연결됨'), 대기 중인 설정을 적용
+ *      + Wine의 '브라우저 열기'를 carrot.sh 의 도우미로 돌려 Claude·Codex 로그인 창이 폰 브라우저에 뜨게 함
  *   1) 이 환경에서 당근이 이미 실행 중이면 → 그대로 다시 실행 (당근이 기존 창을 앞으로 가져옴)
  *   2) 실행 중이 아니면 → 남은 락을 치우고
  *   3) CarrotMangaTranslator-app.exe 를 필요한 옵션과 함께 실행하고 끝날 때까지 기다림
+ *   4) 폰 앱이 '다시 켜기'를 요청했으면(.carrot-restart) 0)부터 다시
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -82,6 +85,74 @@ static void data_root(const wchar_t *base, wchar_t *out, size_t n) {
     else _snwprintf(out, n, L"%ls\\%ls", base, w);                       /* 상대 경로 */
 }
 
+/* carrot-linux.txt (carrot.sh deck 이 씀): 1줄 carrot.sh 위치, 2줄 HOME, 3줄 브라우저 도우미 */
+static int read_lines(const wchar_t *path, wchar_t lines[3][1024]) {
+    for (int i = 0; i < 3; i++) lines[i][0] = 0;
+    HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return 0;
+    char buf[8192];
+    DWORD got = 0;
+    BOOL ok = ReadFile(f, buf, sizeof(buf) - 1, &got, NULL);
+    CloseHandle(f);
+    if (!ok) return 0;
+    buf[got] = 0;
+    char *p = buf;
+    int n = 0;
+    while (*p && n < 3) {
+        char *e = p;
+        while (*e && *e != '\n' && *e != '\r') e++;
+        char save = *e;
+        *e = 0;
+        MultiByteToWideChar(CP_UTF8, 0, p, -1, lines[n], 1024);
+        n++;
+        if (!save) break;
+        p = e + 1;
+        while (*p == '\n' || *p == '\r') p++;
+    }
+    return n;
+}
+
+static int safe_unix(const wchar_t *s) {   /* 따옴표 없이 넘길 수 있는 경로만 */
+    if (!s[0] || s[0] != L'/') return 0;
+    for (; *s; s++) if (*s == L'"' || *s == L' ' || *s == L'\t' || *s == L'\\') return 0;
+    return 1;
+}
+
+static int file_exists(const wchar_t *p) { return GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES; }
+
+/* Wine 이 http 주소를 열 때 쓰는 프로그램 목록 → carrot.sh 의 xdg-open 도우미 먼저 */
+static void set_browser(const wchar_t *shim) {
+    if (!safe_unix(shim)) return;
+    wchar_t v[1200];
+    _snwprintf(v, 1200, L"%ls,xdg-open,firefox,chromium", shim);
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\Wine\\WineBrowser", 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) == ERROR_SUCCESS) {
+        RegSetValueExW(k, L"Browsers", 0, REG_SZ, (const BYTE *)v, (DWORD)((wcslen(v) + 1) * sizeof(wchar_t)));
+        RegCloseKey(k);
+    }
+}
+
+/* 리눅스의 carrot.sh game 실행 (Wine 은 PE 가 아닌 리눅스 프로그램을 그대로 실행해 줌) → 끝 표시 파일 기다림 */
+static void run_game_prep(const wchar_t *base, wchar_t info[3][1024]) {
+    if (!safe_unix(info[0]) || !safe_unix(info[1])) return;
+    wchar_t done[MAX_PATH * 2];
+    _snwprintf(done, MAX_PATH * 2, L"%ls\\.carrot-game-done", base);
+    DeleteFileW(done);
+    static wchar_t cmdline[4096];
+    _snwprintf(cmdline, 4096,
+               L"/usr/bin/env HOME=%ls PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/bash %ls game",
+               info[1], info[0]);
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&si, sizeof(si));
+    si.cb = sizeof(si);
+    ZeroMemory(&pi, sizeof(pi));
+    if (!CreateProcessW(NULL, cmdline, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, base, &si, &pi)) return;
+    if (pi.hThread) CloseHandle(pi.hThread);
+    if (pi.hProcess) CloseHandle(pi.hProcess);
+    for (int i = 0; i < 30 && !file_exists(done); i++) Sleep(500);   /* 최대 15초 */
+}
+
 /* 명령줄에서 첫 인자(실행 파일 이름)를 건너뛴 나머지 */
 static const wchar_t *rest_args(const wchar_t *cl) {
     const wchar_t *p = cl;
@@ -106,6 +177,19 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
                     L"당근망가번역기", MB_ICONERROR);
         return 1;
     }
+
+    wchar_t info_path[MAX_PATH * 2];
+    _snwprintf(info_path, MAX_PATH * 2, L"%ls\\carrot-linux.txt", base);
+    static wchar_t info[3][1024];
+    read_lines(info_path, info);
+    set_browser(info[2]);
+    wchar_t restart_flag[MAX_PATH * 2];
+    _snwprintf(restart_flag, MAX_PATH * 2, L"%ls\\.carrot-restart", base);
+    DeleteFileW(restart_flag);
+    DWORD code = 0;
+
+  again:
+    run_game_prep(base, info);
 
     if (!app_running()) {
         wchar_t root[MAX_PATH * 2], lock[MAX_PATH * 2];
@@ -134,8 +218,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     }
     CloseHandle(pi.hThread);
     WaitForSingleObject(pi.hProcess, INFINITE);
-    DWORD code = 0;
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hProcess);
+    if (file_exists(restart_flag)) {   /* 폰 앱에서 '다시 켜기' → 설정 적용 후 다시 */
+        DeleteFileW(restart_flag);
+        for (int i = 0; i < 20 && app_running(); i++) Sleep(500);
+        goto again;
+    }
     return (int)code;
 }

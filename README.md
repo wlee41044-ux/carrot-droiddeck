@@ -137,6 +137,8 @@ DroidDeck은 **'게임 추가'로 넣은 exe를 데스크톱·Steam 없이 바�
 
 그 뒤로는 앱을 켜면 DroidDeck이 당근을 바로 엽니다. 홈 버튼으로 나와 앱으로 돌아오면 됩니다. 앱에서 보낸 사진은 `Download/CarrotMangaTranslator/Inbox` 에 저장되고, 당근에서는 `Z:\root\Storage\Download\CarrotMangaTranslator\Inbox` 로 보입니다.
 
+- 게임 방식으로 켜도 실행기가 **앱 도우미를 같이 켜서** 앱이 "연결됨"으로 뜹니다 (설정 바꾸기·원고 보내기·다시 켜기 가능).
+- **Claude·Codex 로그인**: 당근에서 로그인을 누르면 DroidDeck이 폰 브라우저로 로그인 창을 엽니다. 안 열리면 앱 홈의 **🔑 로그인 창 열기**.
 - DroidDeck 설정의 **Linux에서 휴대폰 저장소** 는 켜 두세요.
 - 이 방식은 DroidDeck의 Proton(별도 Wine 환경)을 쓰므로 **Claude 로그인은 처음 한 번 다시** 해야 할 수 있습니다.
 - 실기기에서 아직 확인되지 않은 방법입니다. 안 되면 **게임 방식 끄기** 를 누르면 원래 방식(데스크톱 + 도우미)으로 돌아갑니다.

@@ -425,6 +425,7 @@ public class MainActivity extends Activity {
     }
 
     void requestLaunch() {
+        if ("game".equals(helperSession)) { openDeckLink(); return; }   // 게임 방식: DroidDeck이 실행기를 켬
         net.execute(() -> {
             try {
                 JSONObject j = postJson("/launch", null);
@@ -460,7 +461,11 @@ public class MainActivity extends Activity {
     View[] pageViews = new View[3];
     Button[] tabs = new Button[3];
     int currentTab = 0;
-    TextView homeBanner;
+    TextView homeBanner, loginBanner;
+    String helperSession = "desktop"; // desktop: 데스크톱에서 켠 당근 / game: DroidDeck 게임 방식
+    String loginUrl = null;            // 당근이 최근 연 로그인 주소 (Claude·Codex)
+    long loginAt = 0;
+    AlertDialog loginDialog;
 
     View buildApp() {
         LinearLayout root = new LinearLayout(this);
@@ -550,6 +555,14 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams bp = lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0);
         bp.bottomMargin = dp(12);
         c.addView(homeBanner, bp);
+        loginBanner = text("", 14, TEXT, true);
+        loginBanner.setBackground(round(ACCENT_SOFT, 10, ACCENT_BD));
+        loginBanner.setPadding(dp(14), dp(12), dp(14), dp(12));
+        loginBanner.setVisibility(View.GONE);
+        loginBanner.setOnClickListener(v -> openLoginUrl());
+        LinearLayout.LayoutParams lbp = new LinearLayout.LayoutParams(-1, -2);
+        lbp.topMargin = dp(8);
+        c.addView(loginBanner, lbp);
 
         LinearLayout hero = new LinearLayout(this);
         hero.setOrientation(LinearLayout.VERTICAL);
@@ -682,6 +695,42 @@ public class MainActivity extends Activity {
             return true;
         } catch (Exception e) {
             return false;
+        }
+    }
+
+    /** Claude·Codex 로그인 창: 당근이 '브라우저 열기'를 하면 DroidDeck이 폰 브라우저로 열어 주고, 안 열렸을 때 여기서 열기 */
+    void openLoginUrl() {
+        if (loginUrl == null) return;
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(loginUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            getSharedPreferences("app", MODE_PRIVATE).edit().putLong("login_seen", loginAt).apply();
+        } catch (Exception e) {
+            Toast.makeText(this, "브라우저를 열지 못했어요: " + e.getClass().getSimpleName(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    void onLoginInfo(JSONObject login) {
+        String url = login == null ? null : login.optString("url", null);
+        long at = login == null ? 0 : login.optLong("at", 0);
+        loginUrl = url;
+        loginAt = at;
+        if (loginBanner != null) {
+            loginBanner.setVisibility(url == null ? View.GONE : View.VISIBLE);
+            if (url != null) {
+                String host = Uri.parse(url).getHost();
+                loginBanner.setText("🔑 로그인 창 열기 (" + (host == null ? "브라우저" : host) + ")\n로그인이 끝나면 당근 화면으로 돌아가세요.");
+            }
+        }
+        long seen = getSharedPreferences("app", MODE_PRIVATE).getLong("login_seen", 0);
+        if (url != null && at > seen && resumed && (loginDialog == null || !loginDialog.isShowing())) {
+            getSharedPreferences("app", MODE_PRIVATE).edit().putLong("login_seen", at).apply();
+            String host = Uri.parse(url).getHost();
+            loginDialog = new AlertDialog.Builder(this)
+                    .setTitle("로그인 창")
+                    .setMessage("당근에서 로그인을 시작했어요. (" + (host == null ? "" : host) + ")\n브라우저에서 로그인한 뒤 당근 화면으로 돌아가세요.")
+                    .setPositiveButton("로그인 창 열기", (d, w) -> openLoginUrl())
+                    .setNegativeButton("닫기", null)
+                    .show();
         }
     }
 
@@ -1668,6 +1717,8 @@ public class MainActivity extends Activity {
             helperVersion = j.optInt("version", 0);
             installed = j.optBoolean("installed", false);
             progressText = j.optString("progress", "");
+            helperSession = j.optString("session", "desktop");
+            onLoginInfo(j.optJSONObject("login"));
             deckReady = j.optBoolean("deck", deckReady);
             if (j.has("deck")) getSharedPreferences("app", MODE_PRIVATE).edit().putBoolean("deck_ready", deckReady).apply();
             carrot = helperVersion >= HELPER_MIN_VERSION ? j.optString("carrot", "off") : "running";
@@ -1694,6 +1745,8 @@ public class MainActivity extends Activity {
     }
 
     void openDroidDeck() {
+        // 게임 방식으로 켜져 있으면 데스크톱 대신 그 당근 화면으로
+        if (connected && "game".equals(helperSession) && deckDirect() && openDeckLink()) return;
         String screen = getSharedPreferences("app", MODE_PRIVATE).getString("deck_screen", null);
         if (screen != null) {
             try {
