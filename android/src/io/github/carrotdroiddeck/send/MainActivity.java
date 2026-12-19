@@ -229,7 +229,7 @@ public class MainActivity extends Activity {
         setContentView(rootFrame);
         showGate();
         refresh();
-        if (!handleInstallStatus(getIntent())) handleShareIntent(getIntent());
+        if (!handleWatchIntent(getIntent()) && !handleInstallStatus(getIntent())) handleShareIntent(getIntent());
     }
 
     void showGate() {
@@ -1527,6 +1527,7 @@ public class MainActivity extends Activity {
             case "done": return "✔ 완성! 갤러리에 들어가요";
             case "partial": return "△ 일부만 완성 " + done + "/" + total;
             case "cancelled": return "■ 취소됨";
+            case "stopped": return "⏸ 멈춤 " + (total > 0 ? done + "/" + total + "쪽 " : "") + "— 당근을 다시 켜면 끝난 쪽은 건너뛰고 이어서 해요";
             default: return "✘ 실패" + (j.isNull("error") ? "" : ": " + j.optString("error"));
         }
     }
@@ -1687,6 +1688,15 @@ public class MainActivity extends Activity {
                 final String jid = j.optString("id");
                 x.setOnClickListener(v -> removeQueuedJob(jid));
                 row.addView(x, new LinearLayout.LayoutParams(-2, dp(36)));
+                jobsBox.addView(row);
+            } else if ("stopped".equals(j.optString("state")) && !j.optString("id").isEmpty()) {
+                LinearLayout row = new LinearLayout(this);
+                row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                row.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+                Button r = button("이어서", ACCENT, Color.WHITE, 36);
+                final String jid = j.optString("id");
+                r.setOnClickListener(v -> resumeJob(jid));
+                row.addView(r, new LinearLayout.LayoutParams(-2, dp(36)));
                 jobsBox.addView(row);
             } else if (("failed".equals(j.optString("state")) || "cancelled".equals(j.optString("state"))) && !j.optString("folder").isEmpty()) {
                 LinearLayout row = new LinearLayout(this);
@@ -2807,6 +2817,56 @@ public class MainActivity extends Activity {
     }
 
     @SuppressWarnings("deprecation")
+    /** 알림을 눌렀을 때: 멈춘 번역 이어서 하기 / 완성본 보기 */
+    boolean handleWatchIntent(Intent intent) {
+        if (intent == null) return false;
+        String a = intent.getAction();
+        if (WatchService.ACTION_RESUME.equals(a)) {
+            intent.setAction(null);
+            Toast.makeText(this, "당근을 다시 켜요. 화면이 뜨면 끝난 쪽은 건너뛰고 이어서 해요.", Toast.LENGTH_LONG).show();
+            main.postDelayed(this::resumeDroidDeck, 600);
+            return true;
+        }
+        if (WatchService.ACTION_GALLERY.equals(a)) {
+            intent.setAction(null);
+            main.postDelayed(this::openGalleryApp, 300);
+            return true;
+        }
+        return false;
+    }
+
+    /** 번역이 돌고 있으면 알림으로 지켜보기 시작 (게임·유튜브 중에도 멈춤·완성을 알 수 있게) */
+    void maybeWatch() {
+        boolean any = false;
+        for (int i = 0; remoteJobs != null && i < remoteJobs.length(); i++) {
+            JSONObject o = remoteJobs.optJSONObject(i);
+            if (o != null && (WatchService.live(o.optString("state")) || "stopped".equals(o.optString("state")))) any = true;
+        }
+        if (!any || WatchService.running) return;
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED
+                && !prefs().getBoolean("notif_asked", false)) {
+            prefs().edit().putBoolean("notif_asked", true).apply();
+            try { requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 77); } catch (Exception ignored) { }
+        }
+        WatchService.start(this);
+    }
+
+    /** 멈춘 번역 이어서: 도우미가 살아 있으면 바로, 아니면 당근부터 켬 (켜지면 도우미가 알아서 이어서 함) */
+    void resumeJob(String id) {
+        if (!(connected && remoteReady)) { resumeDroidDeck(); return; }
+        net.execute(() -> {
+            boolean ok = false;
+            String err = null;
+            try {
+                JSONObject r = postJson("/translate", new JSONObject().put("resume", id));
+                ok = r.optBoolean("ok");
+                if (!ok) err = r.optString("error", null);
+            } catch (Exception e) { err = e.getClass().getSimpleName(); }
+            final boolean fo = ok; final String fe = err;
+            main.post(() -> Toast.makeText(this, fo ? "🥕 이어서 번역해요 (끝난 쪽은 건너뜀)" : "아직 안 돼요: " + (fe == null ? "당근 화면이 다 뜬 뒤에 다시 눌러 주세요" : fe), Toast.LENGTH_LONG).show());
+        });
+    }
+
     boolean handleInstallStatus(Intent intent) {
         if (intent == null || !ACTION_INSTALL_STATUS.equals(intent.getAction())) return false;
         int st = intent.getIntExtra(android.content.pm.PackageInstaller.EXTRA_STATUS, -999);
@@ -2968,6 +3028,7 @@ public class MainActivity extends Activity {
         learnSetup(j);
         if (j != null) { remoteReady = j.optBoolean("remote", false); remoteWhy = j.optString("remote_why", "도우미가 옛 버전 (v" + j.optInt("version", 0) + ")"); remoteLoading = j.optBoolean("remote_loading", false); JSONArray ja = j.optJSONArray("jobs"); if (ja != null) remoteJobs = ja; }
         syncQueuedJobs();
+        maybeWatch();
         if (j != null) {
             helperVersion = j.optInt("version", 0);
             installed = j.optBoolean("installed", false);
@@ -3181,7 +3242,7 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (!handleInstallStatus(intent)) handleShareIntent(intent);
+        if (!handleWatchIntent(intent) && !handleInstallStatus(intent)) handleShareIntent(intent);
     }
 
     @Override

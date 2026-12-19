@@ -22,7 +22,7 @@ import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-VERSION = 17
+VERSION = 18
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 INBOX = os.path.abspath(ARGS[0] if ARGS else "./CarrotInbox")
 PORT = int(ARGS[1]) if len(ARGS) > 1 else 38517
@@ -814,35 +814,42 @@ def cdp_eval(expression, timeout=60):
 
 # 당근 화면 안에서 돌아가는 부분. 시작만 하고 바로 돌아옴(진행은 window.__carrotPhone 에 기록)
 REMOTE_JS = r"""
-(async (jobId, folder, title, workTitle, fast) => {
+(async (jobId, folder, title, workTitle, fast, resume) => {
   const api = window.mangaApi;
   if (!api) throw new Error('당근 화면이 아직 준비되지 않았어요');
   const all = window.__carrotPhone = window.__carrotPhone || {};
-  const st = all[jobId] = { state: 'queued', done: 0, total: 0, error: null, chapterIds: [], doneBase: 0, cur: [] };
+  const st = all[jobId] = { state: 'queued', done: 0, total: 0, error: null, chapterIds: [], workId: null, doneBase: 0, cur: [] };
   const fail = (e) => { st.state = 'failed'; st.error = String((e && e.message) || e).slice(0, 400); };
   // 여러 번 보내도 하나씩 차례로 (당근은 번역 흐름을 한 번에 하나만 돌림)
   window.__carrotPhoneQueue = (window.__carrotPhoneQueue || Promise.resolve()).then(async () => {
-    st.state = 'import';
     try {
+      let made;
+      if (resume && resume.chapterIds && resume.chapterIds.length) {
+        // 이어서: 전에 가져온 화를 그대로 다시 열기 (새로 가져오지 않음)
+        made = { workId: resume.workId || undefined, chapterIds: resume.chapterIds };
+      } else {
+      st.state = 'import';
       const pv = await api.previewDroppedImport([folder]);
       if (!pv || pv.status !== 'ready') throw new Error('원고를 가져오지 못했어요: ' + (pv && pv.reason));
       const p = pv.preview;
       const lib = await api.getLibrary();
       const work = (lib.works || []).find((w) => w.title === workTitle);
       const target = work ? { mode: 'existing', workId: work.id } : { mode: 'new', title: workTitle };
-      const made = await api.createImport({
+      made = await api.createImport({
         previewId: p.previewId, target,
         selections: p.chapters.map((c) => ({ draftId: c.draftId, title: p.chapters.length === 1 ? title : c.title, enabled: true })),
         linkedWorkspace: { enabled: true, outputFormat: 'jpeg', jpegQuality: 92, webpQuality: 90 },
       });
+      }
       st.chapterIds = made.chapterIds;
-      const selection = [];
+      st.workId = made.workId || null;
+      const opened = [];
       for (const id of made.chapterIds) {
         const ch = await api.openChapter(id, made.workId);
-        if (ch.pageOrder.length) selection.push({ chapterId: id, pageIds: ch.pageOrder.slice() });
+        if (ch.pageOrder.length) opened.push({ chapterId: id, pageOrder: ch.pageOrder.slice(), pages: ch.pages || [] });
       }
-      st.total = selection.reduce((n, s) => n + s.pageIds.length, 0);
-      if (!st.total) throw new Error('가져온 페이지가 없어요');
+      st.total = opened.reduce((n, s) => n + s.pageOrder.length, 0);
+      if (!st.total) throw new Error(resume ? '이어서 할 원고를 당근에서 못 찾았어요. 다시 보내 주세요.' : '가져온 페이지가 없어요');
       const settings = await api.getSettings();
       const ui = (settings && settings.ui) || {};
       let plan = ui.pageWorkflowDefault;
@@ -880,6 +887,18 @@ REMOTE_JS = r"""
         });
       }
       st.cfg += ' / 지우기 ' + (plan.erasureEngine || 'local') + ' / 단계 ' + plan.stages.join(',');
+      // 이미 끝난 쪽은 건너뜀 (튕긴 뒤 이어서 할 때)
+      const finished = (pg) => {
+        const steps = (pg && pg.pageWorkflow && pg.pageWorkflow.steps) || {};
+        return plan.stages.every((s) => steps[s] && (steps[s].status === 'completed' || steps[s].status === 'empty'));
+      };
+      const selection = [];
+      for (const o of opened) {
+        const byId = new Map(o.pages.map((pg) => [pg.id, pg]));
+        const left = o.pageOrder.filter((id) => !finished(byId.get(id)));
+        st.doneBase += o.pageOrder.length - left.length;
+        if (left.length) selection.push({ chapterId: o.chapterId, pageIds: left });
+      }
       st.state = 'translate';
       // 폰은 메모리가 적어서 4쪽씩 나눠서 (중간에 꺼져도 끝난 쪽은 남음)
       const CHUNK = 4;
@@ -917,7 +936,7 @@ PROGRESS_JS = r"""
     const cur = pages.filter((p) => (st.cur || []).includes(p.pageId));
     const done = (st.doneBase || 0) + cur.filter((p) => p.phase === 'completed').length;
     const working = cur.filter((p) => p.phase === 'processing').length;
-    out[id] = { state: st.state, total: st.total, done: st.state === 'done' ? st.total : Math.min(done, st.total), working, error: st.error, cfg: st.cfg || '', saved: st.saved || '' };
+    out[id] = { state: st.state, total: st.total, done: st.state === 'done' ? st.total : Math.min(done, st.total), working, error: st.error, cfg: st.cfg || '', saved: st.saved || '', chapterIds: st.chapterIds || [], workId: st.workId || null };
   }
   return out;
 })(%s)
@@ -964,12 +983,105 @@ def _remote_start_one(folder_win, title, fast=True):
             if j.get("folder") == folder_win and j["state"] in ("queued", "import", "translate"):
                 return j["id"]
     job_id = "j%d%03d" % (int(time.time() * 1000), int.from_bytes(os.urandom(2), "big") % 1000)
-    args = json.dumps([job_id, folder_win, title, REMOTE_WORK, bool(fast)], ensure_ascii=False)[1:-1]
+    args = json.dumps([job_id, folder_win, title, REMOTE_WORK, bool(fast), None], ensure_ascii=False)[1:-1]
     cdp_eval(REMOTE_JS % args, timeout=30)
     with remote_lock:
-        remote_jobs[job_id] = {"id": job_id, "title": title, "folder": folder_win, "state": "queued", "done": 0, "total": 0, "error": None, "at": time.time()}
+        remote_jobs[job_id] = {"id": job_id, "title": title, "folder": folder_win, "fast": bool(fast), "state": "queued", "done": 0, "total": 0, "error": None, "at": time.time()}
+    save_jobs_state()
     log("폰에서 번역 시작: %s" % title)
     return job_id
+
+
+STOPPED_MSG = "당근이 꺼져서 멈췄어요. 당근을 다시 켜면 끝난 쪽은 건너뛰고 이어서 해요."
+
+
+def remote_resume(job_id):
+    """튕겨서 멈춘 번역 이어서 하기 (같은 번호 그대로, 끝난 쪽은 건너뜀)"""
+    with remote_lock:
+        j = remote_jobs.get(job_id)
+        if not j:
+            raise ValueError("이어서 할 번역을 못 찾았어요. 다시 보내 주세요.")
+        if j["state"] in ("queued", "import", "translate"):
+            return job_id
+        j = dict(j)
+    resume = {"workId": j.get("workId"), "chapterIds": j.get("chapterIds") or []}
+    if not resume["chapterIds"]:
+        resume = None   # 가져오기 전에 멈춤 → 처음부터 가져오기
+    args = json.dumps([job_id, j.get("folder", ""), j["title"], REMOTE_WORK, j.get("fast", True) is not False, resume], ensure_ascii=False)[1:-1]
+    cdp_eval(REMOTE_JS % args, timeout=30)
+    with remote_lock:
+        rj = remote_jobs[job_id]
+        rj.update({"state": "queued", "error": None, "working": 0, "at_resume": time.time(),
+                   "resume_tries": rj.get("resume_tries", 0) + 1})
+    save_jobs_state()
+    log("멈춘 번역 이어서: %s (%s/%s쪽 끝남)" % (j["title"], j.get("done"), j.get("total")))
+    return job_id
+
+
+def jobs_state_path():
+    return os.path.join(DECK_DIR, ".carrot-jobs-state.json") if DECK_DIR else ""
+
+
+_jobs_state_last = None
+
+
+def save_jobs_state():
+    """번역 기록을 폰 저장소에 (DroidDeck이 꺼져도 남아서 다시 켜면 이어서 함)"""
+    global _jobs_state_last
+    p = jobs_state_path()
+    if not p:
+        return
+    with remote_lock:
+        jobs = sorted(remote_jobs.values(), key=lambda j: -j["at"])[:20]
+        text = json.dumps({"jobs": jobs}, ensure_ascii=False)
+    if text == _jobs_state_last:
+        return
+    try:
+        with open(p + ".tmp", "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(p + ".tmp", p)
+        _jobs_state_last = text
+    except Exception:
+        pass
+
+
+def load_jobs_state():
+    """도우미가 새로 켜짐 = 당근도 새로 켜짐 → 하던 번역은 '멈춤'으로 (이어서 할 수 있게)"""
+    p = jobs_state_path()
+    try:
+        with open(p, encoding="utf-8") as f:
+            jobs = json.load(f).get("jobs") or []
+    except Exception:
+        return
+    with remote_lock:
+        for j in jobs:
+            if not isinstance(j, dict) or not j.get("id") or time.time() - float(j.get("at", 0)) > 3 * 86400:
+                continue
+            if j.get("state") in ("queued", "import", "translate", "stopped"):
+                j["state"], j["error"], j["working"] = "stopped", STOPPED_MSG, 0
+            remote_jobs.setdefault(j["id"], j)
+            jobs_done_ids.add(j["id"])
+
+
+def auto_resume():
+    """당근이 다시 켜지고 폰 조종이 되면, 멈춘 번역을 오래된 것부터 하나씩 이어서"""
+    with remote_lock:
+        if any(j["state"] in ("queued", "import", "translate") for j in remote_jobs.values()):
+            return
+        cand = sorted((j for j in remote_jobs.values() if j["state"] == "stopped" and j.get("resume_tries", 0) < 3),
+                      key=lambda j: j["at"])
+    if not cand or remote_why_cached() != "ok":
+        return
+    try:
+        remote_resume(cand[0]["id"])
+    except CarrotNotReady:
+        pass
+    except Exception as e:
+        with remote_lock:
+            j = remote_jobs.get(cand[0]["id"])
+            if j:
+                j["resume_tries"] = j.get("resume_tries", 0) + 1
+                j["error"] = "이어서 하기 실패: %s" % str(e)[:200]
 
 
 def remote_refresh():
@@ -980,14 +1092,22 @@ def remote_refresh():
     try:
         res = cdp_eval(PROGRESS_JS % json.dumps([j["id"] for j in live]), timeout=15) or {}
     except Exception:
+        if carrot_state() != "running":     # 당근이 꺼짐
+            with remote_lock:
+                for j in live:
+                    j["state"], j["error"], j["working"] = "stopped", STOPPED_MSG, 0
+            save_jobs_state()
         return
     with remote_lock:
         for j in live:
             r = res.get(j["id"])
-            if r is None:          # 당근이 다시 켜져서 기록이 사라짐
-                j["state"], j["error"] = "failed", "당근이 다시 켜져서 번역이 멈췄어요. 다시 보내 주세요."
+            if r is None:          # 당근이 다시 켜져서 기록이 사라짐 → 이어서 할 수 있게
+                j["state"], j["error"], j["working"] = "stopped", STOPPED_MSG, 0
             else:
                 j.update({k: r.get(k) for k in ("state", "done", "total", "error", "working", "cfg", "saved")})
+                if r.get("chapterIds"):
+                    j["chapterIds"], j["workId"] = r.get("chapterIds"), r.get("workId")
+    save_jobs_state()
 
 
 def remote_status():
@@ -1148,6 +1268,7 @@ def results_watch():
         try:
             mirror_results()
             remote_refresh()
+            auto_resume()
             remote_mailbox()
         except Exception as e:
             log("완성본 확인 오류: %s" % e)
@@ -1329,6 +1450,8 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/translate":
             try:
                 body = self.read_body_json()
+                if body.get("resume"):
+                    return self.send_json(200, {"ok": True, "job": remote_resume(str(body.get("resume")))})
                 folder = str(body.get("folder", ""))
                 title = clean_name(str(body.get("title", "")), "폰 원고")
                 if not folder:
@@ -1410,6 +1533,10 @@ def main():
     os.makedirs(INBOX, exist_ok=True)
     httpd = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     threading.Thread(target=mailbox_watch, daemon=True).start()
+    try:
+        load_jobs_state()
+    except Exception as e:
+        log("번역 기록 읽기 실패: %s" % e)
     threading.Thread(target=results_watch, daemon=True).start()
     sys.stderr.write("[inbox] 받은편지함 수신기 시작: 127.0.0.1:%d → %s (%s)\n" % (PORT, INBOX_WIN, INBOX))
     try:
