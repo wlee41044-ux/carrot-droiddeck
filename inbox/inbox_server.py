@@ -22,7 +22,7 @@ import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-VERSION = 21
+VERSION = 22
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 INBOX = os.path.abspath(ARGS[0] if ARGS else "./CarrotInbox")
 PORT = int(ARGS[1]) if len(ARGS) > 1 else 38517
@@ -1245,6 +1245,89 @@ def _top_procs(n=6):
     return out[:n]
 
 
+LAYOUT_PATCH = {"state": "확인 전"}
+
+
+def patch_layout_memory():
+    """말풍선 찾기 모델(KoharuLayout) 메모리 옵션만 바꾸기 — 같은 모델이라 결과(품질)는 똑같음.
+    당근은 CPU에서 이 모델의 계산 메모리를 계속 붙잡아 두는 설정(메모리 풀·미리 할당)으로 돌려서
+    폰에서는 3.5GB까지 커짐 → 쓰고 나면 돌려주게 바꿈. app.asar 안 같은 길이로만 바꿔서 파일 구조는 그대로.
+    원래 내용은 .carrot-asar-patch.json 에 남겨 되돌릴 수 있게 함."""
+    import mmap
+    import re
+    if not DECK_DIR:
+        LAYOUT_PATCH["state"] = "당근 폴더 모름"
+        return
+    asar = os.path.join(DECK_DIR, "resources", "app.asar")
+    if not os.path.isfile(asar):
+        LAYOUT_PATCH["state"] = "app.asar 없음"
+        return
+    if carrot_state() == "running":
+        LAYOUT_PATCH["state"] = "당근이 켜져 있어서 다음에"
+        return
+    mem_pat = re.compile(rb'enableMemPattern:\s*(?:[\w$.]+\s*===\s*"cpu"|"cpu"\s*===\s*[\w$.]+)')
+    done_pat = re.compile(rb'enableCpuMemArena:\s*(?:false|!1)')
+    with open(asar, "r+b") as f:
+        mm = mmap.mmap(f.fileno(), 0)
+        try:
+            edits = []
+            for m in mem_pat.finditer(mm):
+                win_start = max(0, m.start() - 900)
+                window = mm[win_start:m.start()]
+                if b"disable_graph_fusion" not in window or b"graphOptimizationLevel" not in window:
+                    continue    # 말풍선 찾기 모델이 아닌 다른 곳은 손대지 않음
+                em = list(re.finditer(rb'executionMode:\s*"sequential"', window))
+                if not em:
+                    continue
+                e = em[-1]
+                e_off = win_start + e.start()
+                old_e = e.group(0)
+                new_e = b"enableCpuMemArena: false"
+                old_m = m.group(0)
+                new_m = b"enableMemPattern: false"
+                if len(new_e) > len(old_e) or len(new_m) > len(old_m):
+                    continue
+                edits.append((e_off, old_e, new_e.ljust(len(old_e))))
+                edits.append((m.start(), old_m, new_m.ljust(len(old_m))))
+            if not edits:
+                for m in done_pat.finditer(mm):
+                    if b"disable_graph_fusion" in mm[max(0, m.start() - 900):m.start() + 900]:
+                        LAYOUT_PATCH["state"] = "적용됨 (전에 바꿔 둠)"
+                        return
+                LAYOUT_PATCH["state"] = "바꿀 곳을 못 찾음 (당근 버전이 달라서 그대로 둠)"
+                return
+            if len(edits) != 2:
+                LAYOUT_PATCH["state"] = "바꿀 곳이 여러 개라 안전하게 그대로 둠"
+                return
+            rec = os.path.join(DECK_DIR, ".carrot-asar-patch.json")
+            with open(rec, "w", encoding="utf-8") as r:
+                json.dump({"file": "resources/app.asar", "size": os.path.getsize(asar), "at": time.time(),
+                           "edits": [{"offset": o, "original": a.decode("latin-1"), "patched": b.decode("latin-1")} for o, a, b in edits]}, r)
+            for o, a, b in edits:
+                mm[o:o + len(b)] = b
+            mm.flush()
+            LAYOUT_PATCH["state"] = "방금 적용함 (같은 모델, 메모리 덜 붙잡게)"
+            log("말풍선 찾기 모델 메모리 옵션 적용")
+        finally:
+            mm.close()
+
+
+def unpatch_layout_memory():
+    """patch_layout_memory 되돌리기"""
+    rec = os.path.join(DECK_DIR, ".carrot-asar-patch.json")
+    with open(rec, encoding="utf-8") as r:
+        info = json.load(r)
+    asar = os.path.join(DECK_DIR, info["file"])
+    with open(asar, "r+b") as f:
+        for e in info["edits"]:
+            f.seek(e["offset"])
+            cur = f.read(len(e["patched"]))
+            if cur == e["patched"].encode("latin-1"):
+                f.seek(e["offset"])
+                f.write(e["original"].encode("latin-1"))
+    os.remove(rec)
+
+
 def write_diag():
     """폰 저장소에 상태 기록 (당근이나 DroidDeck이 꺼져도 남아서 폰 앱이 보여 줌)"""
     if not DECK_DIR or not os.path.isdir(DECK_DIR):
@@ -1258,6 +1341,7 @@ def write_diag():
             lines.append("작업 %s: %s %s/%s %s" % (j["title"], j["state"], j.get("done"), j.get("total"), (j.get("error") or "")[:120]))
             if j.get("cfg"):
                 lines.append("  설정: " + j["cfg"] + ((" / " + j["saved"]) if j.get("saved") else ""))
+    lines.append("말풍선 찾기 메모리 옵션: " + LAYOUT_PATCH["state"])
     try:
         lines.append("메모리 많이 쓰는 것: " + ", ".join("%s %dMB" % (nm, r) for r, nm in _top_procs()))
     except Exception:
@@ -1601,6 +1685,11 @@ def main():
     os.makedirs(INBOX, exist_ok=True)
     httpd = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     threading.Thread(target=mailbox_watch, daemon=True).start()
+    if SESSION == "game" and os.environ.get("CARROT_NO_LAYOUT_PATCH") != "1":
+        try:
+            patch_layout_memory()
+        except Exception as e:
+            LAYOUT_PATCH["state"] = "바꾸기 실패: %s" % str(e)[:120]
     try:
         load_jobs_state()
     except Exception as e:
