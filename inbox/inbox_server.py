@@ -37,6 +37,8 @@ CONFIG = os.environ.get("CARROT_CONFIG", "")   # carrot.sh 설정 파일 (~/carr
 SESSION = os.environ.get("CARROT_SESSION", "desktop")  # desktop: 데스크톱에서 켬 / game: DroidDeck 게임 방식(실행기)에서 켬
 LOGIN_FILE = os.environ.get("CARROT_LOGIN_FILE", "")   # Claude·Codex 로그인 주소 (xdg-open 도우미가 씀)
 APP_EXE_MARK = "carrotmangatranslator-app.exe"         # 게임 방식의 진짜 당근 (실행기 뒤에서 실행)
+# 실행기가 -app.exe 대신 리눅스 안에 설치된 당근을 바로 켠 경우
+INSTALL_EXE_MARKS = ("drive_c\\carrotmangatranslator\\carrotmangatranslator.exe", "drive_c/carrotmangatranslator/carrotmangatranslator.exe")
 MAX_BYTES = 80 * 1024 * 1024
 ALLOWED_EXT = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif", ".heic", ".heif", ".tif", ".tiff", ".zip", ".cbz", ".pdf"}
 # Windows에서 쓸 수 없는 글자와 제어 문자 제거
@@ -274,7 +276,7 @@ def game_app_pids():
                 line = f.read().replace(b"\0", b" ").decode("utf-8", "replace").lower()
         except OSError:
             continue
-        if APP_EXE_MARK in line:
+        if APP_EXE_MARK in line or any(m in line for m in INSTALL_EXE_MARKS):
             out.append(int(pid))
     return out
 

@@ -1,1 +1,1 @@
-{"versionCode": 9, "versionName": "3.6", "notes": "DroidDeck 게임 방식에서도 \"연결됨\"으로 떠요(설정·원고 보내기 가능). Claude·Codex 로그인 창이 폰 브라우저로 열려요."}
+{"versionCode": 10, "versionName": "3.7", "notes": "\"CarrotMangaTranslator-app.exe 가 없습니다\" 오류를 고쳤어요. 연결이 끊기는 원인(DroidDeck 백그라운드 일시 중지)과 해결 방법을 안내해요."}

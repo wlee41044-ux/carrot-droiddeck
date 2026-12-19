@@ -65,6 +65,7 @@ static int helper_up(void) {
     return ok;
 }
 
+static const wchar_t *g_real_name = REAL_EXE;   /* 진짜 당근 프로세스 이름 */
 static int app_running(void) {
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap == INVALID_HANDLE_VALUE) return 1; /* 모르면 안전하게: 실행 중으로 봄 */
@@ -74,7 +75,7 @@ static int app_running(void) {
     DWORD self = GetCurrentProcessId();
     if (Process32FirstW(snap, &pe)) {
         do {
-            if (pe.th32ProcessID != self && _wcsicmp(pe.szExeFile, REAL_EXE) == 0) { found = 1; break; }
+            if (pe.th32ProcessID != self && _wcsicmp(pe.szExeFile, g_real_name) == 0) { found = 1; break; }
         } while (Process32NextW(snap, &pe));
     }
     CloseHandle(snap);
@@ -240,18 +241,34 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     wchar_t *slash = wcsrchr(base, L'\\');
     if (slash) *slash = 0;
 
-    wchar_t real[MAX_PATH * 2];
-    _snwprintf(real, MAX_PATH * 2, L"%ls\\%ls", base, REAL_EXE);
-    if (GetFileAttributesW(real) == INVALID_FILE_ATTRIBUTES) {
-        MessageBoxW(NULL, L"CarrotMangaTranslator-app.exe 가 없습니다.\nDroidDeck 데스크톱 터미널에서 bash ~/carrot.sh deck 을 실행해 주세요.",
-                    L"당근망가번역기", MB_ICONERROR);
-        return 1;
-    }
-
     wchar_t logp[MAX_PATH * 2];
     _snwprintf(logp, MAX_PATH * 2, L"%ls\\launcher-log.txt", base);
     logf = _wfopen(logp, L"w");
-    logw(L"당근 실행기 v3 시작: %ls", base);
+    logw(L"당근 실행기 v4 시작: %ls", base);
+
+    /* 진짜 당근: 같은 폴더의 -app.exe, 없으면 리눅스 안에 설치된 당근(데이터 폴더의 상위 폴더)을 바로 실행 */
+    wchar_t real[MAX_PATH * 2], run_dir[MAX_PATH * 2];
+    _snwprintf(real, MAX_PATH * 2, L"%ls\\%ls", base, REAL_EXE);
+    _snwprintf(run_dir, MAX_PATH * 2, L"%ls", base);
+    if (GetFileAttributesW(real) == INVALID_FILE_ATTRIBUTES) {
+        wchar_t root[MAX_PATH * 2];
+        data_root(base, root, MAX_PATH * 2);
+        wchar_t inst[MAX_PATH * 2];
+        _snwprintf(inst, MAX_PATH * 2, L"%ls", root);
+        wchar_t *sl = wcsrchr(inst, L'\\');
+        if (sl) *sl = 0;
+        _snwprintf(real, MAX_PATH * 2, L"%ls\\CarrotMangaTranslator.exe", inst);
+        _snwprintf(run_dir, MAX_PATH * 2, L"%ls", inst);
+        g_real_name = L"CarrotMangaTranslator.exe";
+        SetEnvironmentVariableW(L"MANGA_TRANSLATOR_DATA_ROOT", root);   /* 그 폴더의 data-root.txt(C:\\…)는 이 환경에서 안 맞음 */
+        logw(L"-app.exe 없음 → 설치된 당근 사용: %ls (데이터 %ls)", real, root);
+        if (GetFileAttributesW(real) == INVALID_FILE_ATTRIBUTES) {
+            logw(L"설치된 당근도 없음");
+            MessageBoxW(NULL, L"당근 프로그램을 찾지 못했습니다.\nDroidDeck 데스크톱 터미널에서 bash ~/carrot.sh deck 을 실행해 주세요.",
+                        L"당근망가번역기", MB_ICONERROR);
+            return 1;
+        }
+    }
 
     wchar_t info_path[MAX_PATH * 2];
     _snwprintf(info_path, MAX_PATH * 2, L"%ls\\carrot-linux.txt", base);
@@ -289,7 +306,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     si.cb = sizeof(si);
     ZeroMemory(&pi, sizeof(pi));
     logw(L"당근 실행 (이미 실행 중: %ls)", app_running() ? L"예" : L"아니오");
-    if (!CreateProcessW(real, line, NULL, NULL, FALSE, 0, NULL, base, &si, &pi)) {
+    if (!CreateProcessW(real, line, NULL, NULL, FALSE, 0, NULL, run_dir, &si, &pi)) {
         logw(L"당근 실행 실패 (오류 %lu)", GetLastError());
         MessageBoxW(NULL, L"당근망가번역기를 시작하지 못했습니다.", L"당근망가번역기", MB_ICONERROR);
         return 1;

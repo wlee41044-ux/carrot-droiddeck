@@ -709,6 +709,32 @@ public class MainActivity extends Activity {
         }
     }
 
+    static final String BG_TIP =
+            "DroidDeck은 다른 앱으로 넘어가면 세션을 '일시 중지'해요. 그러면 당근 도우미도 멈춰서 이 앱이 '연결 안 됨'·'timeout'이 돼요.\n\n"
+            + "한 번만 바꿔 주세요 (DroidDeck 첫 화면):\n"
+            + "① Steam 탭(게임패드 아이콘) → 'Steam 실행' 아래 '옵션 ^' → 세션 → 백그라운드 동작 → '안 함'\n"
+            + "② 데스크톱 탭(모니터 아이콘) → '데스크톱 열기' 아래 '옵션 ^' → 세션 → 백그라운드 동작 → '안 함'\n\n"
+            + "당근을 게임 방식으로 켜면 ①(Steam), 데스크톱으로 켜면 ②가 쓰여요. 둘 다 바꾸는 걸 추천해요.\n"
+            + "(세션이 실행 중이면 그 화면 안의 메뉴 → 세션에서도 바꿀 수 있어요)";
+
+    void showBgTip() {
+        getSharedPreferences("app", MODE_PRIVATE).edit().putBoolean("bg_tip_shown", true).apply();
+        new AlertDialog.Builder(this)
+                .setTitle("DroidDeck 백그라운드 동작 → '안 함'")
+                .setMessage(BG_TIP)
+                .setPositiveButton("DroidDeck 열기", (d, w) -> {
+                    try { startActivity(getPackageManager().getLaunchIntentForPackage(DROIDDECK_PACKAGE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
+                    catch (Exception e) { openDroidDeck(); }
+                })
+                .setNegativeButton("닫기", null)
+                .show();
+    }
+
+    void saveFailed(String msg) {
+        Toast.makeText(this, "저장 실패: " + msg, Toast.LENGTH_LONG).show();
+        if (msg != null && msg.toLowerCase(Locale.ROOT).contains("timeout")) showBgTip();
+    }
+
     void onLoginInfo(JSONObject login) {
         String url = login == null ? null : login.optString("url", null);
         long at = login == null ? 0 : login.optLong("at", 0);
@@ -737,12 +763,12 @@ public class MainActivity extends Activity {
     void updateHome() {
         if (homeBanner == null) return;
         if (!connected && deckDirect()) {
-            homeBanner.setText("▶ 당근 열기 (DroidDeck 게임으로 바로 실행)");
+            homeBanner.setText("▶ 당근 열기 (DroidDeck 게임으로 바로 실행)\n당근이 켜져 있는데도 이게 보이면: 설정 → DroidDeck 계속 켜 두기");
             homeBanner.setBackground(round(ACCENT_SOFT, 10, ACCENT_BD));
             homeBanner.setOnClickListener(v -> openDeckLink());
             homeBanner.setVisibility(View.VISIBLE);
         } else if (!connected || !"running".equals(carrot)) {
-            homeBanner.setText(!connected ? "● DroidDeck 연결이 끊겼어요. 눌러서 다시 연결하고 당근 켜기"
+            homeBanner.setText(!connected ? "● DroidDeck 연결이 끊겼어요. 눌러서 다시 연결하고 당근 켜기\n(자주 끊기면: 설정 → DroidDeck 계속 켜 두기)"
                     : "● 당근이 꺼져 있어요. 눌러서 당근 켜기");
             homeBanner.setBackground(round(0xFF2A1C1C, 10, 0xFF5A2F2F));
             homeBanner.setOnClickListener(v -> showGate());
@@ -831,7 +857,7 @@ public class MainActivity extends Activity {
         sectionLabel(c, "DroidDeck");
         settingsRow(c, "DroidDeck 게임으로 바로 실행 (추천)", "데스크톱 열기 없이 앱에서 바로 당근 켜기", "deckgame");
         settingsRow(c, "DroidDeck 화면", "당근 창 크기 · 배율 · 자동 실행", "droiddeck");
-        settingsRow(c, "DroidDeck 계속 켜 두기", "배터리 제한 없음 · 데스크톱 바로 열기", "deck");
+        settingsRow(c, "DroidDeck 계속 켜 두기 (연결 끊김 해결)", "백그라운드 동작 '안 함' · 배터리 제한 없음", "deck");
         sectionLabel(c, "정보");
         settingsRow(c, "앱 업데이트", "지금 버전 " + myVersionName() + " · 최신 버전으로 덮어 설치", "update");
         settingsListView = scrollPage(c);
@@ -939,7 +965,15 @@ public class MainActivity extends Activity {
                 buildDeckGameSection(c);
                 break;
             case "deck": {
-                LinearLayout k = card(c, "DroidDeck 계속 켜 두기");
+                LinearLayout k0 = card(c, "① 백그라운드 동작 → '안 함' (꼭 필요)");
+                k0.addView(text(BG_TIP, 14, DIM, false));
+                Button b0 = button("DroidDeck 열기", ACCENT, Color.WHITE, 48);
+                b0.setOnClickListener(v -> {
+                    try { startActivity(getPackageManager().getLaunchIntentForPackage(DROIDDECK_PACKAGE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
+                    catch (Exception e) { openDroidDeck(); }
+                });
+                addFull(k0, b0, 48, 10);
+                LinearLayout k = card(c, "② 배터리 제한 없음");
                 k.addView(text("DroidDeck이 꺼지지 않으면 이 앱만 열어도 당근이 바로 켜져요.\nDroidDeck 배터리를 '제한 없음'으로 하고, 데스크톱을 연 채 홈 버튼으로 나가 두세요.", 14, DIM, false));
                 Button b1 = button("DroidDeck 배터리 설정 열기", ACCENT, Color.WHITE, 48);
                 b1.setOnClickListener(v -> openDeckBatterySettings());
@@ -1104,7 +1138,7 @@ public class MainActivity extends Activity {
                     }
                 });
             } catch (Exception e) {
-                main.post(() -> { Toast.makeText(this, "저장 실패: " + e.getMessage(), Toast.LENGTH_LONG).show(); loadSettings(); });
+                main.post(() -> { saveFailed(e.getMessage()); loadSettings(); });
             }
         });
     }
@@ -1903,6 +1937,9 @@ public class MainActivity extends Activity {
         if (deckLinkOpenedAt > 0 && !inApp && System.currentTimeMillis() - deckLinkOpenedAt > 1500) enterApp();
         main.removeCallbacks(pingLoop);
         pingLoop.run();
+        // 한 번만: DroidDeck 백그라운드 일시 중지 때문에 연결이 끊기는 문제 안내
+        if (!getSharedPreferences("app", MODE_PRIVATE).getBoolean("bg_tip_shown", false))
+            main.postDelayed(() -> { if (resumed && !isFinishing()) showBgTip(); }, 1200);
     }
 
     @Override
