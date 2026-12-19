@@ -298,7 +298,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
         }
     }
     logf = _wfopen(logp, L"w");
-    logw(L"당근 실행기 v7 시작: %ls%ls", self_path, chained ? L" (최신 실행기로 넘겨받음)" : L"");
+    logw(L"당근 실행기 v8 시작: %ls%ls", self_path, chained ? L" (최신 실행기로 넘겨받음)" : L"");
 
     wchar_t info_path[MAX_PATH * 2];
     _snwprintf(info_path, MAX_PATH * 2, L"%ls\\carrot-linux.txt", base);
@@ -383,6 +383,25 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     for (int i = 0; FLAGS[i]; i++) {   /* 실행 옵션에 같은 값이 또 있어도 Chromium은 문제없음 */
         wcsncat(line, L" ", 32767 - wcslen(line));
         wcsncat(line, FLAGS[i], 32767 - wcslen(line));
+    }
+    /* 폰 앱에서 번역 시작: 무작위 번호로 당근 화면 조종 통로를 열고, 번호는 리눅스 쪽(다른 앱이 못 읽는 곳)에만 적음 */
+    if (safe_unix(info[1])) {
+        unsigned port = 40000 + (unsigned)((GetTickCount() ^ (GetCurrentProcessId() << 7)) % 20000);
+        wchar_t portf[MAX_PATH * 2];
+        _snwprintf(portf, MAX_PATH * 2, L"Z:%ls/carrot/cdp-port.txt", info[1]);
+        for (wchar_t *q = portf; *q; q++) if (*q == L'/') *q = L'\\';
+        HANDLE pf = CreateFileW(portf, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, 0, NULL);
+        if (pf != INVALID_HANDLE_VALUE) {
+            char pb[16];
+            int pn = snprintf(pb, sizeof(pb), "%u\n", port);
+            DWORD w;
+            WriteFile(pf, pb, (DWORD)pn, &w, NULL);
+            CloseHandle(pf);
+            wchar_t sw[64];
+            _snwprintf(sw, 64, L" --remote-debugging-port=%u", port);
+            wcsncat(line, sw, 32767 - wcslen(line));
+            logw(L"폰 조종 통로 열기 (번호는 리눅스 쪽에만 기록)");
+        }
     }
     if (*extra) { wcsncat(line, L" ", 32767 - wcslen(line)); wcsncat(line, extra, 32767 - wcslen(line)); }
 

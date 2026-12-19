@@ -150,7 +150,7 @@ inbox_env() {  # 도우미(inbox_server.py)에 넘기는 값
       CARROT_DATA="$APP_DIR/data" CARROT_APP_EXE="$APP_EXE" CARROT_PENDING="$PENDING_SETTINGS" CARROT_LOGDIR="$LOGDIR" \
       CARROT_DECK_DIR="$DECK_DIR" CARROT_SESSION="${CARROT_SESSION:-desktop}" CARROT_LOGIN_FILE="$URLFILE" "$@"
 }
-HELPER_VERSION=8
+HELPER_VERSION=9
 # 이 스크립트 자동 업데이트: 새 파일로 바꿔치기(mv)만 하므로 지금 실행 중인 것은 그대로, 다음 실행부터 새 버전
 self_update() {
   local tmp="$SELF_PATH.new"
@@ -254,7 +254,7 @@ kill_all_carrot() {
 # DroidDeck은 '게임 추가'로 고른 .exe를 자체 Proton으로 데스크톱 없이 실행하고, droiddeck://game/<번호> 링크로 바깥 앱에서도 켤 수 있음.
 # DroidDeck의 exe 선택 창은 폰 저장소만 보여 주므로, 앱 프로그램만 폰 저장소에 복사하고 데이터는 리눅스 안 그대로 Z: 경로로 가리킴.
 DECK_OPTIONS="--no-sandbox --disable-gpu --disable-gpu-compositing --disable-gpu-sandbox --carrot-renderer-recovery"
-DECK_LAUNCHER_VERSION=7   # deck/launcher.c 를 바꾸면 올림 (사본 다시 만듦)
+DECK_LAUNCHER_VERSION=8   # deck/launcher.c 를 바꾸면 올림 (사본 다시 만듦)
 deck_stamp() { stat -c '%s.%Y' "$APP_DIR/$APP_EXE_NAME" "$APP_DIR/resources/app.asar" 2>/dev/null | tr '\n' ' '; }
 # 실행기: 남은 데이터 락을 치우고 당근(CarrotMangaTranslator-app.exe)을 옵션과 함께 실행 (deck/launcher.c)
 get_deck_launcher() {
@@ -872,6 +872,9 @@ fi
 #  --disable-gpu ...           폰에는 Windows용 GPU 가속 없음 → 소프트웨어 그리기
 #  --carrot-renderer-recovery  앱 자체의 '하드웨어 가속 끄기' 복구 모드
 APP_ARGS=(--no-sandbox --disable-gpu --disable-gpu-compositing --disable-gpu-sandbox --carrot-renderer-recovery)
+# 폰 앱에서 번역 시작: 무작위 번호로 당근 화면 조종 통로 (번호는 이 리눅스 안에만 기록, 다른 앱은 못 읽음)
+CDP_PORT=$((40000 + RANDOM % 20000))
+printf '%s\n' "$CDP_PORT" > "$BASE/cdp-port.txt" && APP_ARGS+=("--remote-debugging-port=$CDP_PORT")
 # 폰 화면용: 글자·버튼 확대 (당근의 좁은 화면용 배치도 함께 적용됨)
 [ "$SCALE" != 1 ] && [ "$SCALE" != 1.0 ] && APP_ARGS+=("--force-device-scale-factor=$SCALE")
 info "화면: 배율 $SCALE, 창 $WINDOW  (바꾸기: bash ~/carrot.sh mobile 1.75 fullscreen, '당근 for DroidDeck' 앱의 화면 설정)"

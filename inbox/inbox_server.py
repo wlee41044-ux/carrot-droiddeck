@@ -22,7 +22,7 @@ import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-VERSION = 8
+VERSION = 9
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 INBOX = os.path.abspath(ARGS[0] if ARGS else "./CarrotInbox")
 PORT = int(ARGS[1]) if len(ARGS) > 1 else 38517
@@ -572,6 +572,347 @@ def settings_json():
             "hardware": {k: hw.get(k) for k in ("gpuVendor", "gpuName", "gpuMemoryMb", "unifiedMemoryMb")}}
 
 
+
+# ---------------------------------------------------------------- 폰에서 번역 시작 · 완성본 받기
+# 실행기가 당근을 --remote-debugging-port=<무작위> 로 켜고 그 번호를 ~/carrot/cdp-port.txt 에 적음.
+# 도우미가 그 통로(크롬 개발자 프로토콜)로 당근 화면 안의 window.mangaApi 를 불러
+#   가져오기(previewDroppedImport → createImport, 결과물 자동 저장 켬) → 번역 흐름(startPageWorkflow) 을 시작.
+# 완성본: 당근이 data/results/<작품>/<화>/ 에 자동 저장 → 폰 Download/CarrotMangaTranslator/완성/<화>/ 로 복사(갤러리에 보임).
+import base64 as _b64
+import socket as _socket
+import struct as _struct
+import urllib.request as _urlreq
+
+CDP_PORT_FILE = os.path.expanduser("~/carrot/cdp-port.txt")
+REMOTE_WORK = "폰에서 보낸 원고"
+remote_jobs = {}          # id -> {"id","title","state","done","total","error","at"}
+remote_lock = threading.Lock()
+
+
+def cdp_port():
+    try:
+        with open(CDP_PORT_FILE, encoding="utf-8") as f:
+            port = int(f.read().strip())
+        return port if 1024 < port < 65536 else None
+    except (OSError, ValueError):
+        return None
+
+
+class _WS:
+    """아주 작은 웹소켓 클라이언트 (표준 라이브러리만)"""
+
+    def __init__(self, url, timeout=30):
+        u = urlparse(url)
+        self.sock = _socket.create_connection((u.hostname, u.port), timeout=timeout)
+        key = _b64.b64encode(os.urandom(16)).decode()
+        req = ("GET %s HTTP/1.1\r\nHost: %s:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+               "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n\r\n") % (u.path or "/", u.hostname, u.port, key)
+        self.sock.sendall(req.encode())
+        head = b""
+        while b"\r\n\r\n" not in head:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise OSError("웹소켓 연결이 끊김")
+            head += chunk
+        if b" 101 " not in head.split(b"\r\n", 1)[0]:
+            raise OSError("웹소켓 거절: " + head.split(b"\r\n", 1)[0].decode(errors="replace"))
+        self.buf = head.split(b"\r\n\r\n", 1)[1]
+
+    def send(self, text):
+        data = text.encode("utf-8")
+        mask = os.urandom(4)
+        n = len(data)
+        if n < 126:
+            hdr = _struct.pack("!BB", 0x81, 0x80 | n)
+        elif n < 65536:
+            hdr = _struct.pack("!BBH", 0x81, 0x80 | 126, n)
+        else:
+            hdr = _struct.pack("!BBQ", 0x81, 0x80 | 127, n)
+        self.sock.sendall(hdr + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+
+    def _read(self, n):
+        while len(self.buf) < n:
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                raise OSError("웹소켓 연결이 끊김")
+            self.buf += chunk
+        out, self.buf = self.buf[:n], self.buf[n:]
+        return out
+
+    def recv(self):
+        parts = []
+        while True:
+            b1, b2 = self._read(2)
+            n = b2 & 0x7F
+            if n == 126:
+                n = _struct.unpack("!H", self._read(2))[0]
+            elif n == 127:
+                n = _struct.unpack("!Q", self._read(8))[0]
+            payload = self._read(n)
+            op = b1 & 0x0F
+            if op == 8:
+                raise OSError("웹소켓 닫힘")
+            if op in (9, 10):
+                continue
+            parts.append(payload)
+            if b1 & 0x80:
+                return b"".join(parts).decode("utf-8", errors="replace")
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+def cdp_eval(expression, timeout=60):
+    """당근 화면(렌더러)에서 자바스크립트 실행 → 값"""
+    port = cdp_port()
+    if not port:
+        raise RuntimeError("당근이 폰 조종 모드로 켜져 있지 않아요 (실행기 v8 이상 필요). 당근을 한 번 다시 켜 주세요.")
+    with _urlreq.build_opener(_urlreq.ProxyHandler({})).open("http://127.0.0.1:%d/json/list" % port, timeout=5) as r:
+        targets = json.loads(r.read().decode("utf-8"))
+    pages = [t for t in targets if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
+    main = [t for t in pages if "index.html" in t.get("url", "") and "panel" not in t.get("url", "")] or pages
+    if not main:
+        raise RuntimeError("당근 창을 찾지 못했어요.")
+    ws = _WS(main[0]["webSocketDebuggerUrl"], timeout=timeout)
+    try:
+        ws.send(json.dumps({"id": 1, "method": "Runtime.evaluate", "params": {
+            "expression": expression, "awaitPromise": True, "returnByValue": True, "userGesture": True}}))
+        while True:
+            msg = json.loads(ws.recv())
+            if msg.get("id") == 1:
+                break
+    finally:
+        ws.close()
+    res = msg.get("result", {})
+    if "exceptionDetails" in res:
+        d = res["exceptionDetails"]
+        ex = d.get("exception", {})
+        raise RuntimeError(ex.get("description") or d.get("text") or "자바스크립트 오류")
+    return res.get("result", {}).get("value")
+
+
+# 당근 화면 안에서 돌아가는 부분. 시작만 하고 바로 돌아옴(진행은 window.__carrotPhone 에 기록)
+REMOTE_JS = r"""
+(async (jobId, folder, title, workTitle) => {
+  const api = window.mangaApi;
+  if (!api) throw new Error('당근 화면이 아직 준비되지 않았어요');
+  const all = window.__carrotPhone = window.__carrotPhone || {};
+  const st = all[jobId] = { state: 'queued', done: 0, total: 0, error: null, chapterIds: [] };
+  const fail = (e) => { st.state = 'failed'; st.error = String((e && e.message) || e).slice(0, 400); };
+  // 여러 번 보내도 하나씩 차례로 (당근은 번역 흐름을 한 번에 하나만 돌림)
+  window.__carrotPhoneQueue = (window.__carrotPhoneQueue || Promise.resolve()).then(async () => {
+    st.state = 'import';
+    try {
+      const pv = await api.previewDroppedImport([folder]);
+      if (!pv || pv.status !== 'ready') throw new Error('원고를 가져오지 못했어요: ' + (pv && pv.reason));
+      const p = pv.preview;
+      const lib = await api.getLibrary();
+      const work = (lib.works || []).find((w) => w.title === workTitle);
+      const target = work ? { mode: 'existing', workId: work.id } : { mode: 'new', title: workTitle };
+      const made = await api.createImport({
+        previewId: p.previewId, target,
+        selections: p.chapters.map((c) => ({ draftId: c.draftId, title: p.chapters.length === 1 ? title : c.title, enabled: true })),
+        linkedWorkspace: { enabled: true, outputFormat: 'jpeg', jpegQuality: 92, webpQuality: 90 },
+      });
+      st.chapterIds = made.chapterIds;
+      const selection = [];
+      for (const id of made.chapterIds) {
+        const ch = await api.openChapter(id, made.workId);
+        if (ch.pageOrder.length) selection.push({ chapterId: id, pageIds: ch.pageOrder.slice() });
+      }
+      st.total = selection.reduce((n, s) => n + s.pageIds.length, 0);
+      if (!st.total) throw new Error('가져온 페이지가 없어요');
+      const settings = await api.getSettings();
+      const ui = (settings && settings.ui) || {};
+      let plan = ui.pageWorkflowDefault;
+      if (!plan) {
+        const stages = ['ocr', 'translate'];
+        if (ui.blockModeDefault !== 'keep') stages.unshift('detect');
+        if (ui.autoFontMatchingDefault || ui.aiFontSizeMatchingDefault !== false) stages.push('typography');
+        if (ui.eraseOriginalWorkflowDefault ?? true) stages.push('erase');
+        if (ui.bubbleLayoutWorkflowDefault || ui.naturalTextLayoutDefault) stages.push('layout');
+        stages.push('review');
+        plan = { version: 1, stages, overwrite: [], rules: {},
+          cumulative: ui.translationWorkflowDefault !== 'standard',
+          cumulativeDetail: ui.cumulativeContextDetailDefault ?? 'detailed',
+          autoFont: ui.autoFontMatchingDefault ?? false, autoSize: ui.aiFontSizeMatchingDefault ?? true,
+          bubbleLayout: ui.bubbleLayoutWorkflowDefault ?? false, naturalLayout: ui.naturalTextLayoutDefault ?? false,
+          erasureEngine: ui.codexErasureDefault ? 'codex' : 'local' };
+      }
+      st.state = 'translate';
+      const r = await api.startPageWorkflow({ plan, selection });
+      st.state = r.status === 'completed' ? 'done' : r.status;
+      if (r.issues && r.issues.length) st.error = r.issues.slice(0, 3).map((i) => i.message).join(' / ').slice(0, 400);
+    } catch (e) { fail(e); }
+  });
+  return true;
+})(%s)
+"""
+
+PROGRESS_JS = r"""
+(async (ids) => {
+  const all = window.__carrotPhone || {};
+  let pages = [];
+  try { const a = await window.mangaApi.getAppActivities(); pages = (a && a.pages) || []; } catch (e) {}
+  const out = {};
+  for (const id of ids) {
+    const st = all[id];
+    if (!st) { out[id] = null; continue; }
+    const mine = pages.filter((p) => st.chapterIds.includes(p.chapterId));
+    const done = mine.filter((p) => p.phase === 'completed').length;
+    out[id] = { state: st.state, total: st.total, done: st.state === 'done' ? st.total : done, error: st.error };
+  }
+  return out;
+})(%s)
+"""
+
+
+def remote_start(folder_win, title):
+    job_id = "j%d" % int(time.time() * 1000)
+    args = json.dumps([job_id, folder_win, title, REMOTE_WORK], ensure_ascii=False)[1:-1]
+    cdp_eval(REMOTE_JS % args, timeout=30)
+    with remote_lock:
+        remote_jobs[job_id] = {"id": job_id, "title": title, "state": "queued", "done": 0, "total": 0, "error": None, "at": time.time()}
+    log("폰에서 번역 시작: %s" % title)
+    return job_id
+
+
+def remote_refresh():
+    with remote_lock:
+        live = [j for j in remote_jobs.values() if j["state"] in ("queued", "import", "translate")]
+    if not live:
+        return
+    try:
+        res = cdp_eval(PROGRESS_JS % json.dumps([j["id"] for j in live]), timeout=15) or {}
+    except Exception:
+        return
+    with remote_lock:
+        for j in live:
+            r = res.get(j["id"])
+            if r is None:          # 당근이 다시 켜져서 기록이 사라짐
+                j["state"], j["error"] = "failed", "당근이 다시 켜져서 번역이 멈췄어요. 다시 보내 주세요."
+            else:
+                j.update({k: r.get(k) for k in ("state", "done", "total", "error")})
+
+
+def remote_status():
+    with remote_lock:
+        jobs = sorted(remote_jobs.values(), key=lambda j: -j["at"])[:10]
+        return [dict(j) for j in jobs]
+
+
+# 완성본 → 폰 갤러리
+RESULT_EXT = (".jpg", ".jpeg", ".png", ".webp")
+results_seen = {}
+
+
+def results_root():
+    return os.path.join(DATA, "results") if DATA else ""
+
+
+def mirror_results():
+    root = results_root()
+    if not DECK_DIR or not root or not os.path.isdir(root):
+        return 0
+    out_root = os.path.join(DECK_DIR, "완성")
+    copied = 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+        imgs = [f for f in filenames if f.lower().endswith(RESULT_EXT) and not f.startswith(".")]
+        if not imgs:
+            continue
+        rel = os.path.relpath(dirpath, root).split(os.sep)
+        # 갤러리 앨범 이름 = 마지막 폴더 이름 → "<화> (작품)" 로 한 단계에
+        album = clean_name(rel[-1] + (" (" + rel[0] + ")" if len(rel) > 1 else ""), "완성본")
+        dst_dir = os.path.join(out_root, album)
+        for f in imgs:
+            src = os.path.join(dirpath, f)
+            try:
+                st = os.stat(src)
+            except OSError:
+                continue
+            sig = (st.st_size, int(st.st_mtime))
+            if results_seen.get(src) == sig:
+                continue
+            if time.time() - st.st_mtime < 3:      # 아직 쓰는 중일 수 있음
+                continue
+            dst = os.path.join(dst_dir, f)
+            try:
+                os.makedirs(dst_dir, exist_ok=True)
+                tmp = os.path.join(dst_dir, "." + f + ".tmp")
+                shutil.copyfile(src, tmp)
+                os.replace(tmp, dst)
+                results_seen[src] = sig
+                copied += 1
+            except OSError as e:
+                log("완성본 복사 실패 %s: %s" % (f, e))
+    if copied:
+        log("완성본 %d장을 폰 갤러리 폴더로 보냄" % copied)
+        try:
+            rp = os.path.join(DECK_DIR, "carrot-app-results.txt")
+            if os.path.exists(rp):
+                with open(rp, "w", encoding="utf-8") as f:
+                    f.write("%d %d\n" % (int(time.time()), copied))
+        except Exception:
+            pass
+    return copied
+
+
+def results_watch():
+    while True:
+        try:
+            mirror_results()
+            remote_refresh()
+            remote_mailbox()
+        except Exception as e:
+            log("완성본 확인 오류: %s" % e)
+        time.sleep(4)
+
+
+# 앱이 연결 안 될 때 남긴 번역 요청: DECK_DIR/carrot-app-jobs.json {"jobs":[{"id","folder","title"}]}
+jobs_done_ids = set()
+jobs_tries = {}
+
+
+def remote_mailbox():
+    if not DECK_DIR or not cdp_port() or carrot_state() != "running":
+        return
+    p = os.path.join(DECK_DIR, "carrot-app-jobs.json")
+    try:
+        with open(p, encoding="utf-8") as f:
+            box = json.loads(f.read() or "{}")
+    except (OSError, ValueError):
+        return
+    jobs = [j for j in box.get("jobs", []) if isinstance(j, dict) and j.get("id") and j.get("id") not in jobs_done_ids]
+    if not jobs:
+        return
+    for j in jobs:
+        jid = str(j.get("id"))
+        title = clean_name(str(j.get("title", "")), "폰 원고")
+        try:
+            remote_start(str(j.get("folder", "")), title)
+            jobs_done_ids.add(jid)
+        except Exception as e:
+            # 당근 화면이 아직 준비 중일 수 있음 → 조금 뒤 다시 (약 1분까지)
+            jobs_tries[jid] = jobs_tries.get(jid, 0) + 1
+            if jobs_tries[jid] >= 15:
+                jobs_done_ids.add(jid)
+                with remote_lock:
+                    remote_jobs[jid] = {"id": jid, "title": title, "state": "failed", "done": 0, "total": 0,
+                                        "error": str(e)[:300], "at": time.time()}
+                log("우편함 번역 요청 실패: %s" % e)
+            return
+    try:
+        left = [j for j in box.get("jobs", []) if isinstance(j, dict) and j.get("id") not in jobs_done_ids]
+        with open(p, "w", encoding="utf-8") as f:   # 앱이 만든 파일이라 바꿔 끼우지 않고 내용만 고침
+            f.write(json.dumps({"jobs": left, "taken": sorted(jobs_done_ids)[-50:], "at": int(time.time())}, ensure_ascii=False))
+    except Exception:
+        pass
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "CarrotInbox/%d" % VERSION
 
@@ -597,7 +938,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"ok": True, "app": "carrot-droiddeck-inbox", "version": VERSION, "inbox": INBOX_WIN,
                                         "carrot": carrot_state(), "installed": installed(), "progress": progress_text(), "deck": deck_ready(),
                                         "canLaunch": bool(SCRIPT) and os.path.isfile(SCRIPT), "session": SESSION,
-                                        "login": login_info()})
+                                        "login": login_info(), "remote": bool(cdp_port()) and carrot_state() == "running",
+                                        "jobs": remote_status()})
         if url.path == "/settings":
             return self.send_json(200, settings_json())
         if url.path == "/deck":
@@ -695,6 +1037,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(503, {"ok": False, "error": "carrot.sh 를 찾지 못했습니다. 설치 명령을 다시 실행하세요."})
             self.log_message("당근 켜기 요청 → %s", "실행" if started else state)
             return self.send_json(200, {"ok": True, "started": started, "carrot": state, "installed": installed()})
+        if url.path == "/translate":
+            try:
+                body = self.read_body_json()
+                folder = str(body.get("folder", ""))
+                title = clean_name(str(body.get("title", "")), "폰 원고")
+                if not folder:
+                    return self.send_json(400, {"ok": False, "error": "보낼 폴더가 없어요"})
+                job = remote_start(folder, title)
+                return self.send_json(200, {"ok": True, "job": job})
+            except Exception as e:
+                return self.send_json(503, {"ok": False, "error": str(e)[:400]})
         if url.path == "/restart":
             start_restart()
             self.log_message("당근 다시 켜기 요청 (%s)", SESSION)
@@ -761,6 +1114,7 @@ def main():
     os.makedirs(INBOX, exist_ok=True)
     httpd = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     threading.Thread(target=mailbox_watch, daemon=True).start()
+    threading.Thread(target=results_watch, daemon=True).start()
     sys.stderr.write("[inbox] 받은편지함 수신기 시작: 127.0.0.1:%d → %s (%s)\n" % (PORT, INBOX_WIN, INBOX))
     try:
         httpd.serve_forever()

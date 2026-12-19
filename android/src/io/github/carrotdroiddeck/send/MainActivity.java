@@ -591,6 +591,14 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams sbp = new LinearLayout.LayoutParams(-1, -2);
         sbp.topMargin = dp(8);
         c.addView(setupBox, sbp);
+        jobsBox = new LinearLayout(this);
+        jobsBox.setOrientation(LinearLayout.VERTICAL);
+        jobsBox.setBackground(round(CARD, 12, 0xFF2F5A35));
+        jobsBox.setPadding(dp(14), dp(12), dp(14), dp(12));
+        jobsBox.setVisibility(View.GONE);
+        LinearLayout.LayoutParams jbp = new LinearLayout.LayoutParams(-1, -2);
+        jbp.topMargin = dp(8);
+        c.addView(jobsBox, jbp);
 
         LinearLayout hero = new LinearLayout(this);
         hero.setOrientation(LinearLayout.VERTICAL);
@@ -1342,11 +1350,142 @@ public class MainActivity extends Activity {
                 () -> Toast.makeText(this, "확인 중이에요. 이 화면에서 20초만 기다려 주세요.", Toast.LENGTH_LONG).show());
     }
 
+
+    // ------------------------------------------------------------------ 보내면 바로 번역 · 완성본은 갤러리로
+    static final String BOX_JOBS = "carrot-app-jobs.json";
+    LinearLayout jobsBox;
+    boolean remoteReady = false;
+    JSONArray remoteJobs = new JSONArray();
+    JSONArray queuedJobs = new JSONArray();   // 아직 당근에 못 넘긴 것 (화면 표시용)
+
+    boolean autoTranslate() { return prefs().getBoolean("auto_translate", true); }
+
+    void startRemoteTranslate(String folder, String title) {
+        net.execute(() -> {
+            String err = null;
+            boolean started = false;
+            if (connected && remoteReady) {
+                try {
+                    HttpURLConnection c = (HttpURLConnection) new URL(SERVER + "/translate").openConnection();
+                    c.setConnectTimeout(3000);
+                    c.setReadTimeout(40000);
+                    c.setDoOutput(true);
+                    c.setRequestMethod("POST");
+                    c.setRequestProperty("Content-Type", "application/json");
+                    byte[] body = new JSONObject().put("folder", folder).put("title", title).toString().getBytes("UTF-8");
+                    c.setFixedLengthStreamingMode(body.length);
+                    try (OutputStream os = c.getOutputStream()) { os.write(body); }
+                    JSONObject r = readJson(c);
+                    started = r.optBoolean("ok");
+                    if (!started) err = r.optString("error", null);
+                } catch (Exception e) {
+                    err = e.getClass().getSimpleName();
+                }
+            }
+            boolean queued = false;
+            if (!started) {
+                // 당근이 아직 안 켜졌거나 쉬는 중 → 폰에 적어 두면 당근이 켜질 때 도우미가 시작
+                try {
+                    Uri u = mailbox(BOX_JOBS, "{\"jobs\":[]}");
+                    if (u != null) {
+                        String t = readUri(u);
+                        JSONObject box;
+                        try { box = new JSONObject(t == null || t.trim().isEmpty() ? "{}" : t); } catch (Exception e) { box = new JSONObject(); }
+                        JSONArray jobs = box.optJSONArray("jobs");
+                        if (jobs == null) jobs = new JSONArray();
+                        JSONObject job = new JSONObject().put("id", "a" + System.currentTimeMillis()).put("folder", folder).put("title", title);
+                        jobs.put(job);
+                        box.put("jobs", jobs);
+                        queued = writeUri(u, box.toString());
+                        if (queued) queuedJobs.put(new JSONObject().put("title", title).put("state", "queued").put("at", System.currentTimeMillis()));
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            final boolean fs = started, fq = queued;
+            final String fe = err;
+            main.post(() -> {
+                if (fs) Toast.makeText(this, "🥕 번역을 시작했어요: " + title, Toast.LENGTH_SHORT).show();
+                else if (fq) {
+                    Toast.makeText(this, "당근이 켜지면 바로 번역을 시작해요" + (fe != null ? " (" + fe + ")" : ""), Toast.LENGTH_LONG).show();
+                    if (!(connected && "running".equals(carrot))) resumeDroidDeck();   // 당근 켜기 → 켜지면 앱으로 복귀
+                } else Toast.makeText(this, "번역 시작 실패: " + (fe == null ? "연결 안 됨" : fe), Toast.LENGTH_LONG).show();
+                updateJobsBox();
+            });
+        });
+    }
+
+    static String jobStateText(JSONObject j) {
+        String st = j.optString("state");
+        int done = j.optInt("done"), total = j.optInt("total");
+        switch (st) {
+            case "queued": return "⏳ 대기 중 (당근이 켜지거나 앞 번역이 끝나면 시작)";
+            case "import": return "📥 가져오는 중";
+            case "translate": return "✍ 번역 중 " + (total > 0 ? done + "/" + total : "");
+            case "done": return "✔ 완성! 갤러리에 들어가요";
+            case "partial": return "△ 일부만 완성 " + done + "/" + total;
+            case "cancelled": return "■ 취소됨";
+            default: return "✘ 실패" + (j.isNull("error") ? "" : ": " + j.optString("error"));
+        }
+    }
+
+    void updateJobsBox() {
+        if (jobsBox == null) return;
+        jobsBox.removeAllViews();
+        List<JSONObject> list = new ArrayList<>();
+        for (int i = 0; i < remoteJobs.length(); i++) { JSONObject o = remoteJobs.optJSONObject(i); if (o != null) list.add(o); }
+        // 도우미가 넘겨받은 뒤에는 대기 표시 지우기
+        if (remoteJobs.length() > 0 || !connected) {
+            JSONArray keep = new JSONArray();
+            for (int i = 0; i < queuedJobs.length(); i++) {
+                JSONObject q = queuedJobs.optJSONObject(i);
+                if (q == null || System.currentTimeMillis() - q.optLong("at") > 30 * 60 * 1000L) continue;
+                boolean taken = false;
+                for (JSONObject r : list) if (r.optString("title").equals(q.optString("title"))) taken = true;
+                if (!taken) keep.put(q);
+            }
+            queuedJobs = keep;
+        }
+        for (int i = 0; i < queuedJobs.length(); i++) { JSONObject o = queuedJobs.optJSONObject(i); if (o != null) list.add(0, o); }
+        if (list.isEmpty()) { jobsBox.setVisibility(View.GONE); return; }
+        jobsBox.setVisibility(View.VISIBLE);
+        jobsBox.addView(text("폰에서 보낸 번역", 14, OK, true));
+        boolean anyDone = false;
+        for (JSONObject j : list) {
+            if ("done".equals(j.optString("state")) || "partial".equals(j.optString("state"))) anyDone = true;
+            TextView t = text(j.optString("title") + "\n" + jobStateText(j), 14, TEXT, false);
+            t.setPadding(0, dp(8), 0, 0);
+            jobsBox.addView(t);
+            if ("translate".equals(j.optString("state")) && j.optInt("total") > 0) {
+                ProgressBar pb = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+                pb.setMax(j.optInt("total"));
+                pb.setProgress(j.optInt("done"));
+                jobsBox.addView(pb, new LinearLayout.LayoutParams(-1, dp(10)));
+            }
+        }
+        if (anyDone) {
+            Button g = button("갤러리에서 완성본 보기", ACCENT, Color.WHITE, 44);
+            g.setOnClickListener(v -> openGalleryApp());
+            addFull(jobsBox, g, 44, 10);
+        }
+    }
+
+    void openGalleryApp() {
+        for (String pkg : GALLERY_APPS) {
+            Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
+            if (i == null) continue;
+            try { startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); return; } catch (Exception ignored) { }
+        }
+        Toast.makeText(this, "갤러리 앱을 찾지 못했어요. 내 파일 → Download → CarrotMangaTranslator → 완성", Toast.LENGTH_LONG).show();
+    }
+
     /** 우편함 파일들을 미리 만들어 둠 (carrot.sh 는 파일이 있을 때만 씀) */
     void ensureMailboxes() {
         net.execute(() -> {
             mailbox(BOX_LOGIN, "");
             mailbox(BOX_SETTINGS, "{\"changes\":{}}");
+            mailbox(BOX_JOBS, "{\"jobs\":[]}");
+            mailbox("carrot-app-results.txt", "");
         });
     }
 
@@ -1451,6 +1590,7 @@ public class MainActivity extends Activity {
     void updateHome() {
         if (homeBanner == null) return;
         updateSetupBox();
+        updateJobsBox();
         if (!connected && deckDirect()) {
             homeBanner.setText("▶ 당근 열기 (DroidDeck 게임으로 바로 실행)\n당근이 켜져 있는데도 이게 보이면: 설정 → DroidDeck 계속 켜 두기");
             homeBanner.setBackground(round(ACCENT_SOFT, 10, ACCENT_BD));
@@ -2476,6 +2616,7 @@ public class MainActivity extends Activity {
         String wasCarrot = carrot;
         connected = j != null;
         learnSetup(j);
+        if (j != null) { remoteReady = j.optBoolean("remote", false); JSONArray ja = j.optJSONArray("jobs"); if (ja != null) remoteJobs = ja; }
         if (j == null && wasConnected) learnPaused();
         if (j != null) {
             helperVersion = j.optInt("version", 0);
@@ -2666,6 +2807,13 @@ public class MainActivity extends Activity {
         ob.rightMargin = dp(8);
         bottom.addView(openDeckButton, ob);
         bottom.addView(sendButton, lp(0, dp(60), 3));
+        android.widget.CheckBox auto = new android.widget.CheckBox(this);
+        auto.setText("보내면 바로 번역 (완성본은 갤러리로)");
+        auto.setTextColor(TEXT);
+        auto.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        auto.setChecked(autoTranslate());
+        auto.setOnCheckedChangeListener((v, on) -> prefs().edit().putBoolean("auto_translate", on).apply());
+        root.addView(auto);
         root.addView(bottom);
         openDeckButton.setOnClickListener(v -> openDroidDeck());
         sendButton.setOnClickListener(v -> send());
@@ -2957,7 +3105,7 @@ public class MainActivity extends Activity {
             }
             final int fOk = ok, fFail = fail;
             final String fFolder = folder, fErr = lastError;
-            main.post(() -> finishSend(fOk, fFail, fFolder, fErr));
+            main.post(() -> { finishSend(fOk, fFail, fFolder, fErr); if (fOk > 0 && fFolder != null && autoTranslate()) startRemoteTranslate(fFolder, batch); });
         });
     }
 
@@ -3009,7 +3157,8 @@ public class MainActivity extends Activity {
         if (ok > 0) {
             sb.append("✔ ").append(ok).append("장을 보냈어요.\n\n");
             sb.append("DroidDeck 폴더: ").append(folder == null ? "C:\\CarrotInbox" : folder).append("\n\n");
-            sb.append("당근 화면 보기 → '새 원본 추가' → 위 폴더를 고르면\n페이지 순서(001, 002 …)대로 들어가요.");
+            sb.append(autoTranslate() ? "🥕 당근이 바로 번역을 시작해요. 홈에서 진행 상황을 볼 수 있고,\n다 되면 완성본이 갤러리 '완성' 앨범에 들어가요."
+                    : "당근 화면 보기 → '새 원본 추가' → 위 폴더를 고르면\n페이지 순서(001, 002 …)대로 들어가요.");
         }
         if (fail > 0) {
             if (sb.length() > 0) sb.append("\n\n");
