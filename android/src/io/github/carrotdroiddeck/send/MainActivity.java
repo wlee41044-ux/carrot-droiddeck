@@ -1461,6 +1461,7 @@ public class MainActivity extends Activity {
 
     boolean autoTranslate() { return prefs().getBoolean("auto_translate", true); }
     boolean fastMode() { return prefs().getBoolean("fast_mode", true); }
+    boolean codexErase() { return prefs().getBoolean("codex_erase", false); }
 
     void startRemoteTranslate(String folder, String title) {
         net.execute(() -> {
@@ -1474,7 +1475,7 @@ public class MainActivity extends Activity {
                     c.setDoOutput(true);
                     c.setRequestMethod("POST");
                     c.setRequestProperty("Content-Type", "application/json");
-                    byte[] body = new JSONObject().put("folder", folder).put("title", title).put("fast", fastMode()).toString().getBytes("UTF-8");
+                    byte[] body = new JSONObject().put("folder", folder).put("title", title).put("fast", fastMode()).put("codex", codexErase()).toString().getBytes("UTF-8");
                     c.setFixedLengthStreamingMode(body.length);
                     try (OutputStream os = c.getOutputStream()) { os.write(body); }
                     JSONObject r = readJson(c);
@@ -1495,7 +1496,7 @@ public class MainActivity extends Activity {
                         try { box = new JSONObject(t == null || t.trim().isEmpty() ? "{}" : t); } catch (Exception e) { box = new JSONObject(); }
                         JSONArray jobs = box.optJSONArray("jobs");
                         if (jobs == null) jobs = new JSONArray();
-                        JSONObject job = new JSONObject().put("id", "a" + System.currentTimeMillis()).put("folder", folder).put("title", title).put("fast", fastMode());
+                        JSONObject job = new JSONObject().put("id", "a" + System.currentTimeMillis()).put("folder", folder).put("title", title).put("fast", fastMode()).put("codex", codexErase());
                         jobs.put(job);
                         box.put("jobs", jobs);
                         queued = writeUri(u, box.toString());
@@ -1570,7 +1571,7 @@ public class MainActivity extends Activity {
             c.setDoOutput(true);
             c.setRequestMethod("POST");
             c.setRequestProperty("Content-Type", "application/json");
-            byte[] body = new JSONObject().put("folder", job.optString("folder")).put("title", job.optString("title")).put("id", job.optString("id")).put("fast", job.optBoolean("fast", fastMode())).toString().getBytes("UTF-8");
+            byte[] body = new JSONObject().put("folder", job.optString("folder")).put("title", job.optString("title")).put("id", job.optString("id")).put("fast", job.optBoolean("fast", fastMode())).put("codex", job.optBoolean("codex", codexErase())).toString().getBytes("UTF-8");
             c.setFixedLengthStreamingMode(body.length);
             try (OutputStream os = c.getOutputStream()) { os.write(body); }
             return readJson(c).optBoolean("ok");
@@ -3232,6 +3233,16 @@ public class MainActivity extends Activity {
         fast.setChecked(fastMode());
         fast.setOnCheckedChangeListener((v, on) -> prefs().edit().putBoolean("fast_mode", on).apply());
         root.addView(fast);
+        android.widget.CheckBox cx = new android.widget.CheckBox(this);
+        cx.setText("글자 지우기를 Codex에 맡기기 (ChatGPT 로그인한 분만 · 폰 메모리 절약, 그림 위 글자도 깔끔)");
+        cx.setTextColor(TEXT);
+        cx.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        cx.setChecked(codexErase());
+        cx.setOnCheckedChangeListener((v, on) -> {
+            prefs().edit().putBoolean("codex_erase", on).apply();
+            if (on) Toast.makeText(this, "당근에 Codex(ChatGPT)가 로그인되어 있을 때만 맡겨요. 아니면 폰에서 지워요. ChatGPT 사용량을 써요.", Toast.LENGTH_LONG).show();
+        });
+        root.addView(cx);
         root.addView(bottom);
         openDeckButton.setOnClickListener(v -> openDroidDeck());
         sendButton.setOnClickListener(v -> send());

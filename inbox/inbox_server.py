@@ -22,7 +22,7 @@ import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-VERSION = 19
+VERSION = 20
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 INBOX = os.path.abspath(ARGS[0] if ARGS else "./CarrotInbox")
 PORT = int(ARGS[1]) if len(ARGS) > 1 else 38517
@@ -814,7 +814,7 @@ def cdp_eval(expression, timeout=60):
 
 # 당근 화면 안에서 돌아가는 부분. 시작만 하고 바로 돌아옴(진행은 window.__carrotPhone 에 기록)
 REMOTE_JS = r"""
-(async (jobId, folder, title, workTitle, fast, resume) => {
+(async (jobId, folder, title, workTitle, fast, resume, codexErase) => {
   const api = window.mangaApi;
   if (!api) throw new Error('당근 화면이 아직 준비되지 않았어요');
   const all = window.__carrotPhone = window.__carrotPhone || {};
@@ -900,6 +900,14 @@ REMOTE_JS = r"""
           cumulativeDetail: 'essential',
         });
       }
+      if (codexErase && plan.stages.includes('erase') && plan.erasureEngine !== 'codex') {
+        // 원래 글자 지우기를 Codex(ChatGPT)에 맡기기: 폰 메모리를 안 쓰고, 그림 위 글자도 다시 그려 줌
+        try {
+          const acc = await Promise.race([api.getCodexAccount(), new Promise((r) => setTimeout(() => r(null), 30000))]);
+          if (acc && acc.authenticated) plan = Object.assign({}, plan, { erasureEngine: 'codex' });
+          else st.saved = (st.saved ? st.saved + ' / ' : '') + 'Codex 로그인 안 됨 → 폰에서 지움';
+        } catch (e) { st.saved = (st.saved ? st.saved + ' / ' : '') + 'Codex 확인 실패 → 폰에서 지움'; }
+      }
       st.cfg += ' / 지우기 ' + (plan.erasureEngine || 'local') + ' / 단계 ' + plan.stages.join(',');
       // 이미 끝난 쪽은 건너뜀 (튕긴 뒤 이어서 할 때)
       const finished = (pg) => {
@@ -981,26 +989,26 @@ def job_sources(folder_win):
     raise RuntimeError("당근이 읽을 수 있는 그림(jpg·png·webp)이나 ZIP·PDF가 없어요. 폴더 안: %s" % ", ".join(names[:6]))
 
 
-def remote_start(folder_win, title, fast=True):
+def remote_start(folder_win, title, fast=True, codex=False):
     sources = job_sources(folder_win)
     first = None
     for i, src in enumerate(sources):
         t = title if len(sources) == 1 else "%s - %d" % (title, i + 1)
-        jid = _remote_start_one(src, t, fast)
+        jid = _remote_start_one(src, t, fast, codex)
         first = first or jid
     return first
 
 
-def _remote_start_one(folder_win, title, fast=True):
+def _remote_start_one(folder_win, title, fast=True, codex=False):
     with remote_lock:   # 같은 것이 이미 진행 중이면 또 시작하지 않음
         for j in remote_jobs.values():
             if j.get("folder") == folder_win and j["state"] in ("queued", "import", "translate"):
                 return j["id"]
     job_id = "j%d%03d" % (int(time.time() * 1000), int.from_bytes(os.urandom(2), "big") % 1000)
-    args = json.dumps([job_id, folder_win, title, REMOTE_WORK, bool(fast), None], ensure_ascii=False)[1:-1]
+    args = json.dumps([job_id, folder_win, title, REMOTE_WORK, bool(fast), None, bool(codex)], ensure_ascii=False)[1:-1]
     cdp_eval(REMOTE_JS % args, timeout=30)
     with remote_lock:
-        remote_jobs[job_id] = {"id": job_id, "title": title, "folder": folder_win, "fast": bool(fast), "state": "queued", "done": 0, "total": 0, "error": None, "at": time.time()}
+        remote_jobs[job_id] = {"id": job_id, "title": title, "folder": folder_win, "fast": bool(fast), "codex": bool(codex), "state": "queued", "done": 0, "total": 0, "error": None, "at": time.time()}
     save_jobs_state()
     log("폰에서 번역 시작: %s" % title)
     return job_id
@@ -1021,7 +1029,7 @@ def remote_resume(job_id):
     resume = {"workId": j.get("workId"), "chapterIds": j.get("chapterIds") or []}
     if not resume["chapterIds"]:
         resume = None   # 가져오기 전에 멈춤 → 처음부터 가져오기
-    args = json.dumps([job_id, j.get("folder", ""), j["title"], REMOTE_WORK, j.get("fast", True) is not False, resume], ensure_ascii=False)[1:-1]
+    args = json.dumps([job_id, j.get("folder", ""), j["title"], REMOTE_WORK, j.get("fast", True) is not False, resume, bool(j.get("codex"))], ensure_ascii=False)[1:-1]
     cdp_eval(REMOTE_JS % args, timeout=30)
     with remote_lock:
         rj = remote_jobs[job_id]
@@ -1316,7 +1324,7 @@ def remote_mailbox():
         jid = str(j.get("id"))
         title = clean_name(str(j.get("title", "")), "폰 원고")
         try:
-            remote_start(str(j.get("folder", "")), title, j.get("fast", True) is not False)
+            remote_start(str(j.get("folder", "")), title, j.get("fast", True) is not False, j.get("codex") is True)
             jobs_done_ids.add(jid)
         except CarrotNotReady:
             return   # 당근 화면이 뜨는 중 → 실패로 치지 않고 다음에 다시
@@ -1473,7 +1481,7 @@ class Handler(BaseHTTPRequestHandler):
                 req_id = str(body.get("id", ""))
                 if req_id and req_id in jobs_done_ids:   # 도우미가 우편함에서 이미 시작한 것
                     return self.send_json(200, {"ok": True, "job": None, "already": True})
-                job = remote_start(folder, title, body.get("fast", True) is not False)
+                job = remote_start(folder, title, body.get("fast", True) is not False, body.get("codex") is True)
                 if req_id:
                     jobs_done_ids.add(req_id)
                 return self.send_json(200, {"ok": True, "job": job})
