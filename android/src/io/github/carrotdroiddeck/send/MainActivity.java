@@ -583,6 +583,14 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams lbp = new LinearLayout.LayoutParams(-1, -2);
         lbp.topMargin = dp(8);
         c.addView(loginBanner, lbp);
+        setupBox = new LinearLayout(this);
+        setupBox.setOrientation(LinearLayout.VERTICAL);
+        setupBox.setBackground(round(CARD, 12, ACCENT_BD));
+        setupBox.setPadding(dp(14), dp(12), dp(14), dp(12));
+        setupBox.setVisibility(View.GONE);
+        LinearLayout.LayoutParams sbp = new LinearLayout.LayoutParams(-1, -2);
+        sbp.topMargin = dp(8);
+        c.addView(setupBox, sbp);
 
         LinearLayout hero = new LinearLayout(this);
         hero.setOrientation(LinearLayout.VERTICAL);
@@ -738,15 +746,13 @@ public class MainActivity extends Activity {
             + "(세션이 실행 중이면 그 화면 안의 메뉴 → 세션에서도 바꿀 수 있어요)";
 
     void showBgTip() {
+        if (bgOk() || !gameOk()) return;   // 이미 됐거나, 아직 게임 추가 전이면 안 물어봄 (홈의 '한 번만 할 일'이 순서대로 안내)
         getSharedPreferences("app", MODE_PRIVATE).edit().putBoolean("bg_tip_shown", true).apply();
         new AlertDialog.Builder(this)
-                .setTitle("DroidDeck 백그라운드 동작 → '안 함'")
-                .setMessage(BG_TIP)
-                .setPositiveButton("DroidDeck 열기", (d, w) -> {
-                    try { startActivity(getPackageManager().getLaunchIntentForPackage(DROIDDECK_PACKAGE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
-                    catch (Exception e) { openDroidDeck(); }
-                })
-                .setNegativeButton("닫기", null)
+                .setTitle("DroidDeck이 쉬어서 연결이 끊겼어요")
+                .setMessage("DroidDeck 설정 하나(백그라운드 동작 → 안 함)만 바꾸면 다른 앱에 가도 안 끊겨요.\n안내 카드가 누를 곳을 하나씩 알려 줘요. (3번 누르기)")
+                .setPositiveButton("같이 하기", (d, w) -> startBgGuide())
+                .setNegativeButton("나중에", null)
                 .show();
     }
 
@@ -1230,6 +1236,112 @@ public class MainActivity extends Activity {
         }
     }
 
+
+    // ------------------------------------------------------------------ 한 번만 할 일 (안 된 것만 보여 주고, 같이 하기)
+    LinearLayout setupBox;
+    long resumedAt = 0;
+
+    android.content.SharedPreferences prefs() { return getSharedPreferences("app", MODE_PRIVATE); }
+
+    boolean gameOk() { return prefs().getBoolean("game_ok", false); }
+    boolean bgOk() { return prefs().getBoolean("bg_ok", false); }
+
+    /** 연결 상태로 '된 것'을 알아서 체크 (사용자가 따로 표시할 필요 없음) */
+    void learnSetup(JSONObject j) {
+        android.content.SharedPreferences.Editor e = prefs().edit();
+        if (j != null && "game".equals(j.optString("session"))) {
+            e.putBoolean("game_ok", true);   // 게임 방식으로 당근이 켜졌음 = DroidDeck에 게임 추가됨
+            // 이 앱이 앞에 있는 동안(DroidDeck은 뒤) 20초 넘게 계속 대답함 = '백그라운드 동작: 안 함' 이 된 것
+            if (resumed && System.currentTimeMillis() - resumedAt > 20000) e.putBoolean("bg_ok", true);
+        }
+        e.apply();
+    }
+
+    /** 게임 방식이었는데 이 앱으로 넘어온 뒤 끊김 = DroidDeck이 쉬는 중 → 아직 '안 함'이 아님 */
+    void learnPaused() {
+        if (bgOk() && "game".equals(prefs().getString("last_session", ""))
+                && System.currentTimeMillis() - prefs().getLong("last_session_at", 0) < 10 * 60 * 1000L)
+            prefs().edit().putBoolean("bg_ok", false).apply();
+    }
+
+    void updateSetupBox() {
+        if (setupBox == null) return;
+        setupBox.removeAllViews();
+        List<Object[]> todo = new ArrayList<>();
+        if (Build.VERSION.SDK_INT >= 30 && !allFiles())
+            todo.add(new Object[]{"폴더 자동 고침 켜기", "스위치 하나 → 뒤로", (Runnable) () -> { afterDeckTree = null; openAllFilesSettings(); }});
+        if (!canOverlay())
+            todo.add(new Object[]{"자동으로 돌아오기 켜기", "스위치 하나 → 뒤로 (안내 카드에도 필요)", (Runnable) () -> { afterDeckTree = null; openOverlaySettings(); }});
+        if (!gameOk())
+            todo.add(new Object[]{"당근을 DroidDeck 게임으로 추가", "안내 카드가 누를 곳을 알려 줘요", (Runnable) this::startAddGameGuide});
+        else if (!bgOk())
+            todo.add(new Object[]{"DroidDeck이 쉬지 않게 (연결 끊김 해결)", "안내 카드를 따라 3번 누르기", (Runnable) this::startBgGuide});
+        if (todo.isEmpty()) { setupBox.setVisibility(View.GONE); return; }
+        setupBox.setVisibility(View.VISIBLE);
+        setupBox.addView(text("한 번만 할 일 · " + todo.size() + "개 남음", 14, ACCENT_BD, true));
+        for (Object[] t : todo) {
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(10), 0, 0);
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            col.addView(text("○ " + t[0], 15, TEXT, true));
+            col.addView(text(String.valueOf(t[1]), 12, SUB, false));
+            row.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+            Button b = button("같이 하기", ACCENT, Color.WHITE, 40);
+            Runnable r = (Runnable) t[2];
+            b.setOnClickListener(v -> r.run());
+            row.addView(b, new LinearLayout.LayoutParams(-2, dp(40)));
+            setupBox.addView(row);
+        }
+    }
+
+    /** 안내 카드 띄우기 (허용이 없으면 먼저 허용 받기) */
+    void showGuide(String title, String[] steps, Runnable openTarget, Runnable onFinished) {
+        if (!canOverlay()) {
+            Toast.makeText(this, "안내 카드를 띄우려면 '다른 앱 위에 표시' 를 먼저 켜 주세요.", Toast.LENGTH_LONG).show();
+            afterDeckTree = () -> { if (canOverlay()) showGuide(title, steps, openTarget, onFinished); };
+            openOverlaySettings();
+            return;
+        }
+        openTarget.run();
+        main.postDelayed(() -> {
+            boolean ok = GuideOverlay.show(this, title, steps, finished -> {
+                // 카드의 '다 했어요' → 이 앱으로 돌아옴 (카드가 떠 있는 동안이라 안드로이드가 허용함)
+                try {
+                    startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
+                } catch (Exception ignored) { }
+                if (finished && onFinished != null) main.postDelayed(onFinished, 700);
+            });
+            if (!ok) Toast.makeText(this, "안내 카드를 띄우지 못했어요.", Toast.LENGTH_LONG).show();
+        }, 900);
+    }
+
+    void openDroidDeckHome() {
+        try { startActivity(getPackageManager().getLaunchIntentForPackage(DROIDDECK_PACKAGE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
+        catch (Exception e) { openDroidDeck(); }
+    }
+
+    void startAddGameGuide() {
+        showGuide("당근을 게임으로 추가", new String[]{
+                "당근(게임) 화면이 떠 있으면 먼저 닫지 말고 이 단계는 건너뛰세요.\nDroidDeck 첫 화면 아래쪽 메뉴에서 네모 4개 아이콘(게임)을 누르세요.",
+                "'게임 추가' 를 누르세요.",
+                "파일 고르는 화면에서 Download → CarrotMangaTranslator 폴더로 들어가세요.",
+                "CarrotMangaTranslator.exe 를 누르세요.\n추가됐다고 나오면 '다 했어요' → 앱이 바로 당근을 켜 봐요."},
+                this::openDroidDeckHome,
+                () -> { Toast.makeText(this, "당근을 켜 볼게요. 켜지면 자동으로 체크돼요.", Toast.LENGTH_LONG).show(); openDeckLink(); });
+    }
+
+    void startBgGuide() {
+        showGuide("DroidDeck이 쉬지 않게", new String[]{
+                "당근 화면이 뜨면 폰의 뒤로 가기(◁)를 한 번 누르세요. 메뉴가 열려요.",
+                "메뉴에서 '세션 동작' 을 누르세요.",
+                "'백그라운드 동작' 에서 '안 함' 을 누르세요.",
+                "뒤로 가기로 메뉴를 닫고 '다 했어요' 를 누르세요.\n앱이 20초 동안 연결이 유지되는지 보고 알아서 체크해요."},
+                () -> { noReturnOnce = true; openDeckLink(); },
+                () -> Toast.makeText(this, "확인 중이에요. 이 화면에서 20초만 기다려 주세요.", Toast.LENGTH_LONG).show());
+    }
+
     /** 우편함 파일들을 미리 만들어 둠 (carrot.sh 는 파일이 있을 때만 씀) */
     void ensureMailboxes() {
         net.execute(() -> {
@@ -1338,6 +1450,7 @@ public class MainActivity extends Activity {
 
     void updateHome() {
         if (homeBanner == null) return;
+        updateSetupBox();
         if (!connected && deckDirect()) {
             homeBanner.setText("▶ 당근 열기 (DroidDeck 게임으로 바로 실행)\n당근이 켜져 있는데도 이게 보이면: 설정 → DroidDeck 계속 켜 두기");
             homeBanner.setBackground(round(ACCENT_SOFT, 10, ACCENT_BD));
@@ -2362,6 +2475,8 @@ public class MainActivity extends Activity {
         boolean wasConnected = connected;
         String wasCarrot = carrot;
         connected = j != null;
+        learnSetup(j);
+        if (j == null && wasConnected) learnPaused();
         if (j != null) {
             helperVersion = j.optInt("version", 0);
             installed = j.optBoolean("installed", false);
@@ -2568,6 +2683,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        resumedAt = System.currentTimeMillis();
         if (!updateChecked) { updateChecked = true; checkUpdate(true); }
         if (deckLinkOpenedAt > 0 && !inApp && System.currentTimeMillis() - deckLinkOpenedAt > 1500) enterApp();
         main.removeCallbacks(pingLoop);
