@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 당근 + 보내기 화살표 (108dp 어댑티브 아이콘, 안전 영역 66dp) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- 잎 -->
+    <path android:fillColor="#FF3E9B4F" android:pathData="M54,22 C50,28 46,30 44,36 C49,35 52,33 54,30 C56,33 59,35 64,36 C62,30 58,28 54,22 Z"/>
+    <!-- 당근 몸통 -->
+    <path android:fillColor="#FFE8732F" android:pathData="M40,38 L68,38 C70,38 71,40 70,42 L56,84 C55,86 53,86 52,84 L38,42 C37,40 38,38 40,38 Z"/>
+    <path android:strokeColor="#FFB85A3C" android:strokeWidth="2" android:strokeLineCap="round" android:pathData="M45,50 L52,50 M48,62 L56,62 M51,73 L55,73"/>
+    <!-- 보내기 화살표 -->
+    <path android:fillColor="#FF2B2B2B" android:pathData="M64,60 L80,60 L80,54 L90,64 L80,74 L80,68 L64,68 Z"/>
+</vector>

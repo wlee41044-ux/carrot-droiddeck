@@ -10,6 +10,7 @@
 #    bash carrot.sh download   설치 파일만 받기 (~/carrot/CarrotSetup.exe, 방법 B용)
 #    bash carrot.sh login      Claude 로그인 주소를 직접 받아 보여 주기 (앱 로그인 창이 안 뜰 때)
 #    bash carrot.sh shortcut   바탕화면/앱 메뉴에 '당근망가번역기' 아이콘 만들기
+#    bash carrot.sh inbox      '당근 보내기' 앱의 사진 받기만 켜기 (당근 실행 없이)
 #    bash carrot.sh url        Claude 로그인 주소 다시 보기
 #    bash carrot.sh log        마지막 로그 파일 끝부분 보기
 #
@@ -31,6 +32,10 @@ SETUP="$BASE/CarrotSetup.exe"
 LOGDIR="$BASE/logs"
 BIN="$BASE/bin"
 URLFILE="$BASE/login-url.txt"
+SELF_REPO="wlee41044-ux/carrot-droiddeck"     # 이 스크립트가 있는 저장소
+INBOX_PORT=38517
+INBOX_DIR="$PFX/drive_c/CarrotInbox"           # 당근에서 보이는 경로: C:\CarrotInbox
+INBOX_PID=""
 
 MODE="${1:-run}"
 STEP=0
@@ -117,6 +122,29 @@ DESK
   SHORTCUT_PATH="$desk/carrot-manga-translator.desktop"
 }
 
+
+# ---------------------------------------------------------------- 사진 받은편지함
+# '당근 보내기' 안드로이드 앱이 127.0.0.1:38517 로 보낸 사진을 C:\CarrotInbox\<화 이름>\ 에 저장
+inbox_running() { curl -fsS -m 2 "http://127.0.0.1:$INBOX_PORT/ping" 2>/dev/null | grep -q carrot-droiddeck-inbox; }
+get_inbox_server() {
+  local f="$BIN/inbox_server.py"
+  curl -fsSL -m 20 -o "$f.new" "https://raw.githubusercontent.com/$SELF_REPO/main/inbox/inbox_server.py" 2>/dev/null \
+    && head -n1 "$f.new" | grep -q python3 && mv -f "$f.new" "$f"
+  rm -f "$f.new"
+  [ -s "$f" ]
+}
+start_inbox() {
+  if inbox_running; then ok "사진 받은편지함이 이미 켜져 있습니다 (C:\\CarrotInbox)"; return 0; fi
+  get_inbox_server || { warn "사진 받은편지함 프로그램을 받지 못했습니다. ('당근 보내기' 앱 연동 없이 계속)"; return 1; }
+  mkdir -p "$INBOX_DIR"
+  CARROT_INBOX_WIN='C:\CarrotInbox' nohup python3 -I "$BIN/inbox_server.py" "$INBOX_DIR" "$INBOX_PORT" >>"$LOGDIR/inbox.log" 2>&1 &
+  INBOX_PID=$!
+  for i in 1 2 3 4 5; do inbox_running && break; sleep 1; done
+  if inbox_running; then ok "사진 받은편지함 켜짐: '당근 보내기' 앱에서 보낸 사진 → C:\\CarrotInbox"
+  else warn "사진 받은편지함을 켜지 못했습니다 (로그: $LOGDIR/inbox.log)"; INBOX_PID=""; fi
+}
+stop_inbox() { [ -n "$INBOX_PID" ] && kill "$INBOX_PID" 2>/dev/null; INBOX_PID=""; }
+
 case "$MODE" in
   url)
     if [ -s "$URLFILE" ]; then say "Claude 로그인 주소:"; say ""; cat "$URLFILE"; say ""
@@ -136,8 +164,16 @@ case "$MODE" in
     say "바탕화면의 '당근망가번역기' 아이콘을 누르면 실행됩니다."
     say "(처음 누를 때 '실행할까요?/신뢰' 질문이 나오면 '실행' 또는 '신뢰'를 고르세요.)"
     exit 0 ;;
+  inbox)
+    command -v python3 >/dev/null 2>&1 || { say "python3가 없습니다: apt-get install -y python3"; exit 1; }
+    get_inbox_server || { say "받은편지함 프로그램을 내려받지 못했습니다. 인터넷 연결을 확인하세요."; exit 1; }
+    mkdir -p "$INBOX_DIR"
+    if inbox_running; then say "이미 켜져 있습니다. ('당근 보내기' 앱에서 보내면 됩니다)"; exit 0; fi
+    say "사진 받은편지함을 켭니다. 이 창을 닫으면 꺼집니다. (끄기: Ctrl+C)"
+    say "받은 사진 위치: C:\CarrotInbox\<화 이름>   (리눅스: $INBOX_DIR)"
+    exec env CARROT_INBOX_WIN='C:\CarrotInbox' python3 -I "$BIN/inbox_server.py" "$INBOX_DIR" "$INBOX_PORT" ;;
   run|doctor|reinstall|debug|download|login) ;;
-  *) say "알 수 없는 명령: $MODE  (run / doctor / reinstall / debug / download / login / shortcut / url / log)"; exit 1 ;;
+  *) say "알 수 없는 명령: $MODE  (run / doctor / reinstall / debug / download / login / shortcut / inbox / url / log)"; exit 1 ;;
 esac
 
 # 이후 모든 출력은 화면 + 로그 파일에 동시에 기록
@@ -498,9 +534,12 @@ say "   ▶ 앱 창이 뜰 때까지 기다려 주세요. 이 터미널은 닫�
 say "   ▶ 앱을 닫으면 이 터미널도 원래대로 돌아옵니다."
 say "   ▶ Claude 로그인 시 주소가 이 터미널에 표시됩니다."
 say ""
+start_inbox
+info "원고 넣기: '당근 보내기' 앱으로 보낸 뒤, 당근에서 '새 원본 추가' → C:\\CarrotInbox 안의 폴더 선택"
 START=$(date +%s)
 proton_run "$APP_EXE" "${APP_ARGS[@]}"
 rc=$?
+stop_inbox
 DUR=$(( $(date +%s) - START ))
 if [ "$DUR" -lt 20 ]; then
   fail "앱이 ${DUR}초 만에 종료됐습니다 (종료 코드 $rc). 창이 뜨기 전에 꺼진 것 같습니다." \
