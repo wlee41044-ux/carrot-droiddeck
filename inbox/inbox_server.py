@@ -22,7 +22,7 @@ import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-VERSION = 18
+VERSION = 19
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 INBOX = os.path.abspath(ARGS[0] if ARGS else "./CarrotInbox")
 PORT = int(ARGS[1]) if len(ARGS) > 1 else 38517
@@ -868,17 +868,31 @@ REMOTE_JS = r"""
           erasureEngine: ui.codexErasureDefault ? 'codex' : 'local' };
       }
       const o = (settings && settings.ocr) || {};
-      if (fast && o.pipeline === 'hunyuan' && !(o.hunyuan && o.hunyuan.model === 'q4')) {
-        // 폰 메모리 아끼기: Hunyuan 글자 읽기 모델을 가벼운 q4로 (약 0.7GB 덜 씀, 처음 한 번 350MB 받음)
-        try {
-          const ns = JSON.parse(JSON.stringify(settings));
+      const inp = (settings && settings.inpainting) || {};
+      const eraser0 = inp.model || 'qwen-image-2.1';
+      if (fast) {
+        // 폰 메모리 아끼기 (한 번만 바꾸면 계속 유지)
+        //  - 글자 지우기: Qwen Image(모델 약 18GB)·Flux(수 GB) → LaMa 절약(만화 전용, 약 0.2GB)
+        //  - 글자 읽기: Hunyuan 큰 버전 → q4 (약 0.7GB 덜 씀)
+        const ns = JSON.parse(JSON.stringify(settings));
+        const changed = [];
+        if (eraser0 === 'qwen-image-2.1' || eraser0 === 'flux-klein') {
+          ns.inpainting = Object.assign({}, inp, { model: 'lama-manga' });
+          changed.push('글자 지우기 ' + eraser0 + '→lama-manga');
+        }
+        if (o.pipeline === 'hunyuan' && !(o.hunyuan && o.hunyuan.model === 'q4')) {
           ns.ocr.hunyuan = Object.assign({ device: 'auto' }, o.hunyuan || {}, { model: 'q4' });
-          await api.saveSettings(ns);
-          st.saved = '글자 읽기 모델을 가벼운 q4로 바꿈';
-        } catch (e) { st.saved = '모델 바꾸기 실패: ' + String((e && e.message) || e).slice(0, 120); }
+          changed.push('글자 읽기 Hunyuan→q4');
+        }
+        if (changed.length) {
+          try { await api.saveSettings(ns); st.saved = '메모리 절약으로 바꿈: ' + changed.join(', '); }
+          catch (e) { st.saved = '설정 바꾸기 실패: ' + String((e && e.message) || e).slice(0, 120); }
+        }
       }
+      const eraser = (st.saved && st.saved.includes('lama-manga')) ? 'lama-manga' : eraser0;
       st.cfg = '번역 ' + (settings.modelProvider || 'gemma') + ' / 글자 읽기 ' + (o.pipeline || 'paddle-legacy')
-        + (o.pipeline === 'hunyuan' ? ' (' + ((o.hunyuan && o.hunyuan.model) || 'auto') + (st.saved && st.saved.includes('q4로') ? '→q4' : '') + ')' : '');
+        + (o.pipeline === 'hunyuan' ? ' (' + ((o.hunyuan && o.hunyuan.model) || 'auto') + (st.saved && st.saved.includes('q4') ? '→q4' : '') + ')' : '')
+        + ' / 지우기 모델 ' + eraser;
       if (fast) {
         // 폰 빠른 모드: 검수·배치 다듬기 같은 추가 단계 빼고, 앞뒤 문맥은 핵심만
         plan = Object.assign({}, plan, {
