@@ -1,6 +1,7 @@
 package io.github.carrotdroiddeck.send;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.Context;
@@ -31,9 +32,11 @@ import android.widget.GridView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -46,15 +49,22 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * 당근 보내기: 갤러리·내 파일·공유 메뉴에서 받은 원고 이미지를
- * 같은 폰 안의 DroidDeck(carrot.sh가 띄운 수신기, 127.0.0.1:38517)으로 보내
- * 가상 Windows의 C:\CarrotInbox\<화 이름>\ 에 페이지 순서대로 넣는다.
+ * 당근망가번역기 for DroidDeck
+ *
+ * 1) 시작 화면: DroidDeck 안의 도우미(carrot.sh가 띄운 127.0.0.1:38517)에게 당근을 켜 달라고 하고
+ *    당근 창이 실제로 뜬 것을 확인한 뒤에 본 화면을 보여 준다.
+ * 2) 본 화면: 당근 첫 화면·설정 화면을 폰 크기로 옮긴 것. 원고는 갤러리/내 파일에서 골라
+ *    C:\CarrotInbox\<화 이름>\ 로 보내고, 설정은 당근 settings.json 에 반영한다.
  */
 public class MainActivity extends Activity {
 
@@ -62,14 +72,21 @@ public class MainActivity extends Activity {
     static final String DROIDDECK_PACKAGE = "com.droiddeck.launcher";
     static final int REQ_GALLERY = 1;
     static final int REQ_FILES = 2;
+    static final int HELPER_MIN_VERSION = 3;
 
-    static final int BG = 0xFF141414;
-    static final int CARD = 0xFF1F1F1F;
-    static final int LINE = 0xFF333333;
-    static final int TEXT = 0xFFEDEDED;
-    static final int SUB = 0xFFA0A0A0;
-    static final int ACCENT = 0xFFB85A3C;
-    static final int OK = 0xFF4CAF50;
+    // 당근 앱과 같은 색 (src/renderer 의 palette)
+    static final int BG = 0xFF101113;        // neutral-950
+    static final int RAIL = 0xFF17181B;      // neutral-900
+    static final int CARD = 0xFF1D1F22;      // neutral-850
+    static final int ELEV = 0xFF25272B;      // neutral-800
+    static final int LINE = 0xFF303237;      // neutral-750
+    static final int TEXT = 0xFFE8E9EB;      // neutral-100
+    static final int DIM = 0xFFBFC1C5;       // neutral-300
+    static final int SUB = 0xFF9DA0A6;       // neutral-400
+    static final int ACCENT = 0xFFA64E36;    // accent-600
+    static final int ACCENT_BD = 0xFFCF7152; // accent-500
+    static final int ACCENT_SOFT = 0x2BA64E36;
+    static final int OK = 0xFF5DBB74;
     static final int ERR = 0xFFE05252;
 
     static final class Item {
@@ -86,6 +103,7 @@ public class MainActivity extends Activity {
     final Handler main = new Handler(Looper.getMainLooper());
     final ExecutorService thumbs = Executors.newFixedThreadPool(2);
     final ExecutorService net = Executors.newSingleThreadExecutor();
+    final ExecutorService poll = Executors.newSingleThreadExecutor();
 
     TextView status, countText, emptyText, resultText;
     EditText chapterInput;
@@ -93,12 +111,16 @@ public class MainActivity extends Activity {
     ProgressBar progress;
     GridView grid;
     ItemAdapter adapter;
-    boolean connected = false;
+    boolean connected = false;   // 도우미 응답 있음
+    String carrot = "unknown";  // off / preparing / starting / running
+    boolean installed = false;
+    int helperVersion = 0;
     boolean sending = false;
     boolean sortByName = true;
     boolean resumed = false;
+    boolean autoSendAfterPick = false;
 
-    // ------------------------------------------------------------------ 화면
+    // ------------------------------------------------------------------ 화면 도구
 
     int dp(float v) {
         return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()));
@@ -117,6 +139,7 @@ public class MainActivity extends Activity {
         t.setText(s);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
         t.setTextColor(color);
+        t.setLineSpacing(0, 1.15f);
         if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
         return t;
     }
@@ -128,7 +151,7 @@ public class MainActivity extends Activity {
         b.setTextColor(fg);
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         b.setTypeface(Typeface.DEFAULT_BOLD);
-        b.setBackground(round(bg, 14, bg == CARD ? LINE : 0));
+        b.setBackground(round(bg, 10, bg == ACCENT ? ACCENT_BD : (bg == BG || bg == RAIL ? 0 : LINE)));
         b.setStateListAnimator(null);
         b.setMinHeight(dp(heightDp));
         b.setPadding(dp(12), 0, dp(12), 0);
@@ -136,91 +159,22 @@ public class MainActivity extends Activity {
     }
 
     LinearLayout.LayoutParams lp(int w, int h, float weight) {
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(w, h, weight);
-        return p;
+        return new LinearLayout.LayoutParams(w, h, weight);
     }
 
-    // ------------------------------------------------------------------ 앱 뼈대 (아래 탭 3개)
-
-    static final String INSTALL_CMD =
-            "curl -fsSLo ~/carrot.sh https://raw.githubusercontent.com/wlee41044-ux/carrot-droiddeck/main/carrot.sh && bash ~/carrot.sh";
-    static final String FIX_CMD = "bash ~/carrot.sh stop && bash ~/carrot.sh";
-    static final String LOGIN_CMD = "bash ~/carrot.sh login";
-
-    FrameLayout pages;
-    View[] pageViews = new View[3];
-    Button[] tabs = new Button[3];
-    int currentTab = 0;
-    TextView deckState, carrotState, settingsNote;
-    Button installButton, openButton;
-    String scaleSel = "1.5", windowSel = "maximized", autoSel = "on";
-    final List<Button> scaleButtons = new ArrayList<>(), windowButtons = new ArrayList<>(), autoButtons = new ArrayList<>();
-
-    @Override
-    protected void onCreate(Bundle state) {
-        super.onCreate(state);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(BG);
-        root.setFitsSystemWindows(true);
-
-        // 머리글: 제목 + 당근 켜짐/꺼짐
-        LinearLayout header = new LinearLayout(this);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(16), dp(18), dp(16), dp(10));
-        header.addView(text("당근 for DroidDeck", 22, TEXT, true), lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        status = text("확인 중…", 13, SUB, true);
-        status.setPadding(dp(12), dp(6), dp(12), dp(6));
-        status.setBackground(round(CARD, 20, LINE));
-        header.addView(status);
-        root.addView(header);
-
-        pages = new FrameLayout(this);
-        pageViews[0] = buildHomePage();
-        pageViews[1] = buildSendPage();
-        pageViews[2] = buildSettingsPage();
-        for (View v : pageViews) pages.addView(v, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        root.addView(pages, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
-
-        // 아래 탭
-        LinearLayout nav = new LinearLayout(this);
-        nav.setBackgroundColor(0xFF1A1A1A);
-        nav.setPadding(dp(6), dp(6), dp(6), dp(6));
-        String[] names = {"홈", "원고 보내기", "화면 설정"};
-        for (int k = 0; k < 3; k++) {
-            final int idx = k;
-            Button b = button(names[k], 0xFF1A1A1A, SUB, 52);
-            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-            b.setOnClickListener(v -> showTab(idx));
-            tabs[k] = b;
-            nav.addView(b, lp(0, dp(52), 1));
-        }
-        root.addView(nav);
-
-        setContentView(root);
-        refresh();
-        showTab(0);
-        handleShareIntent(getIntent());
-    }
-
-    void showTab(int idx) {
-        currentTab = idx;
-        for (int k = 0; k < 3; k++) {
-            pageViews[k].setVisibility(k == idx ? View.VISIBLE : View.GONE);
-            tabs[k].setTextColor(k == idx ? Color.WHITE : SUB);
-            tabs[k].setBackground(round(k == idx ? 0xFF2E2E2E : 0xFF1A1A1A, 12, 0));
-        }
-        if (idx == 0) updateHome();
-        if (idx == 2) loadConfig();
+    void addFull(LinearLayout parent, View v, int heightDp, int topDp) {
+        LinearLayout.LayoutParams p = lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(heightDp), 0);
+        p.topMargin = dp(topDp);
+        parent.addView(v, p);
     }
 
     LinearLayout card(LinearLayout parent, String title) {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
-        c.setBackground(round(CARD, 16, LINE));
+        c.setBackground(round(CARD, 12, LINE));
         c.setPadding(dp(16), dp(14), dp(16), dp(16));
         if (title != null) {
-            TextView t = text(title, 17, TEXT, true);
+            TextView t = text(title, 16, TEXT, true);
             t.setPadding(0, 0, 0, dp(8));
             c.addView(t);
         }
@@ -231,61 +185,471 @@ public class MainActivity extends Activity {
     }
 
     View scrollPage(LinearLayout content) {
-        android.widget.ScrollView sv = new android.widget.ScrollView(this);
+        ScrollView sv = new ScrollView(this);
         sv.setFillViewport(true);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(16), dp(4), dp(16), dp(16));
+        content.setPadding(dp(16), dp(8), dp(16), dp(20));
         sv.addView(content);
         return sv;
     }
 
-    void addFull(LinearLayout parent, View v, int heightDp, int topDp) {
-        LinearLayout.LayoutParams p = lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(heightDp), 0);
-        p.topMargin = dp(topDp);
-        parent.addView(v, p);
+    TextView sectionLabel(LinearLayout parent, String s) {
+        TextView t = text(s, 13, SUB, true);
+        t.setPadding(dp(4), dp(14), 0, dp(8));
+        parent.addView(t);
+        return t;
     }
 
-    // ------------------------------------------------------------------ 홈
+    // ------------------------------------------------------------------ 명령 (터미널용)
+
+    static final String INSTALL_CMD =
+            "curl -fsSLo ~/carrot.sh https://raw.githubusercontent.com/wlee41044-ux/carrot-droiddeck/main/carrot.sh && bash ~/carrot.sh";
+    static final String FIX_CMD = "bash ~/carrot.sh stop && bash ~/carrot.sh";
+    static final String LOGIN_CMD = "bash ~/carrot.sh login";
+
+    // ------------------------------------------------------------------ 뼈대: 시작 화면 ↔ 본 화면
+
+    FrameLayout rootFrame;
+    View gateView, appView;
+    boolean inApp = false;
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        rootFrame = new FrameLayout(this);
+        rootFrame.setBackgroundColor(BG);
+        rootFrame.setFitsSystemWindows(true);
+        gateView = buildGate();
+        appView = buildApp();
+        rootFrame.addView(appView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        rootFrame.addView(gateView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        setContentView(rootFrame);
+        showGate();
+        refresh();
+        handleShareIntent(getIntent());
+    }
+
+    void showGate() {
+        inApp = false;
+        gateLaunchAt = 0;
+        gateView.setVisibility(View.VISIBLE);
+        appView.setVisibility(View.GONE);
+        updateGate();
+    }
+
+    void enterApp() {
+        if (inApp) return;
+        inApp = true;
+        gateView.setVisibility(View.GONE);
+        appView.setVisibility(View.VISIBLE);
+        if (!items.isEmpty() && currentTab != 1) showTab(1);
+        else showTab(currentTab);
+    }
+
+    // ------------------------------------------------------------------ 시작 화면 (당근 실행 확인)
+
+    TextView gateTitle, gateDetail, gateStep1, gateStep2, gateStep3;
+    ProgressBar gateSpinner;
+    Button gatePrimary, gateSecondary;
+    Runnable gatePrimaryAction, gateSecondaryAction;
+    long gateLaunchAt = 0;          // 마지막으로 '당근 켜기'를 요청한 시각
+    boolean deckOpenedOnce = false; // DroidDeck 자동 열기는 한 번만
+
+    View buildGate() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setGravity(Gravity.CENTER_HORIZONTAL);
+        c.setPadding(dp(28), dp(56), dp(28), dp(24));
+        c.setBackgroundColor(BG);
+
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.mipmap.ic_launcher);
+        c.addView(logo, new LinearLayout.LayoutParams(dp(88), dp(88)));
+        TextView name = text("당근망가번역기", 26, TEXT, true);
+        name.setPadding(0, dp(14), 0, 0);
+        c.addView(name);
+        TextView sub = text("for DroidDeck", 14, SUB, false);
+        c.addView(sub);
+
+        gateSpinner = new ProgressBar(this);
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(dp(44), dp(44));
+        sp.topMargin = dp(36);
+        c.addView(gateSpinner, sp);
+
+        gateTitle = text("", 19, TEXT, true);
+        gateTitle.setGravity(Gravity.CENTER);
+        gateTitle.setPadding(0, dp(18), 0, dp(6));
+        c.addView(gateTitle);
+        gateDetail = text("", 14, DIM, false);
+        gateDetail.setGravity(Gravity.CENTER);
+        c.addView(gateDetail);
+
+        LinearLayout steps = new LinearLayout(this);
+        steps.setOrientation(LinearLayout.VERTICAL);
+        steps.setBackground(round(CARD, 12, LINE));
+        steps.setPadding(dp(16), dp(12), dp(16), dp(12));
+        gateStep1 = text("", 15, SUB, false);
+        gateStep2 = text("", 15, SUB, false);
+        gateStep3 = text("", 15, SUB, false);
+        gateStep2.setPadding(0, dp(8), 0, dp(8));
+        steps.addView(gateStep1);
+        steps.addView(gateStep2);
+        steps.addView(gateStep3);
+        LinearLayout.LayoutParams stp = lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0);
+        stp.topMargin = dp(24);
+        c.addView(steps, stp);
+
+        gatePrimary = button("", ACCENT, Color.WHITE, 56);
+        gatePrimary.setOnClickListener(v -> { if (gatePrimaryAction != null) gatePrimaryAction.run(); });
+        addFull(c, gatePrimary, 56, 20);
+        gateSecondary = button("", CARD, TEXT, 50);
+        gateSecondary.setOnClickListener(v -> { if (gateSecondaryAction != null) gateSecondaryAction.run(); });
+        addFull(c, gateSecondary, 50, 10);
+
+        TextView skip = text("기다리지 않고 들어가기", 14, SUB, false);
+        skip.setPadding(dp(12), dp(18), dp(12), dp(8));
+        skip.setOnClickListener(v -> enterApp());
+        c.addView(skip);
+
+        ScrollView sv = new ScrollView(this);
+        sv.setFillViewport(true);
+        sv.setBackgroundColor(BG);
+        sv.addView(c);
+        return sv;
+    }
+
+    void stepLine(TextView t, int state, String label) {
+        // state: 0 대기, 1 진행 중, 2 완료, 3 문제
+        String mark = state == 2 ? "✔  " : state == 1 ? "●  " : state == 3 ? "✘  " : "○  ";
+        t.setText(mark + label);
+        t.setTextColor(state == 2 ? OK : state == 1 ? TEXT : state == 3 ? ERR : SUB);
+    }
+
+    void gateButtons(String primary, Runnable pa, String secondary, Runnable sa) {
+        gatePrimary.setVisibility(primary == null ? View.GONE : View.VISIBLE);
+        gatePrimary.setText(primary == null ? "" : primary);
+        gatePrimaryAction = pa;
+        gateSecondary.setVisibility(secondary == null ? View.GONE : View.VISIBLE);
+        gateSecondary.setText(secondary == null ? "" : secondary);
+        gateSecondaryAction = sa;
+    }
+
+    void updateGate() {
+        if (inApp || gateTitle == null) return;
+        boolean deck = droidDeckInstalled();
+        gateSpinner.setVisibility(View.VISIBLE);
+        if (!deck) {
+            gateSpinner.setVisibility(View.GONE);
+            stepLine(gateStep1, 3, "DroidDeck 앱");
+            stepLine(gateStep2, 0, "당근 도우미 연결");
+            stepLine(gateStep3, 0, "당근망가번역기 실행");
+            gateTitle.setText("DroidDeck 앱이 필요해요");
+            gateDetail.setText("당근망가번역기는 DroidDeck 안에서 실행돼요.\n먼저 DroidDeck을 설치해 주세요.");
+            gateButtons("DroidDeck 설치하러 가기", this::openDroidDeck, null, null);
+            return;
+        }
+        stepLine(gateStep1, 2, "DroidDeck 앱");
+        if (!connected) {
+            stepLine(gateStep2, 1, "당근 도우미 연결 (DroidDeck 켜는 중)");
+            stepLine(gateStep3, 0, "당근망가번역기 실행");
+            gateTitle.setText("DroidDeck을 켜고 있어요");
+            gateDetail.setText("DroidDeck 바탕화면이 뜨면 당근이 자동으로 켜져요.\n바탕화면이 보이면 이 앱으로 돌아와 주세요.\n\n처음이라면 아래 '처음 설치'를 눌러 터미널에 붙여넣으세요.");
+            gateButtons("DroidDeck 열기", this::openDroidDeck,
+                    "처음 설치: 명령 복사 + DroidDeck 열기", () -> copyAndOpen(INSTALL_CMD, "설치 명령을 복사했어요. DroidDeck 터미널(Konsole)에 붙여넣고 Enter."));
+            if (!deckOpenedOnce && resumed) {
+                deckOpenedOnce = true;
+                main.postDelayed(() -> { if (!connected && !inApp && resumed) openDroidDeck(); }, 1500);
+            }
+            return;
+        }
+        stepLine(gateStep2, 2, "당근 도우미 연결");
+        if (helperVersion < HELPER_MIN_VERSION) {
+            gateSpinner.setVisibility(View.GONE);
+            stepLine(gateStep3, 3, "당근망가번역기 실행 (업데이트 필요)");
+            gateTitle.setText("DroidDeck 쪽 업데이트가 필요해요");
+            gateDetail.setText("앱에서 당근을 켜려면 새 carrot.sh 가 필요해요.\n버튼을 누르고 DroidDeck 터미널에 붙여넣으면 업데이트 후 당근이 켜져요. (한 번만)");
+            gateButtons("업데이트 명령 복사 + DroidDeck 열기", () -> copyAndOpen(INSTALL_CMD, "업데이트 명령을 복사했어요. 터미널에 붙여넣고 Enter."), null, null);
+            return;
+        }
+        switch (carrot) {
+            case "running":
+                stepLine(gateStep3, 2, "당근망가번역기 실행");
+                gateTitle.setText("당근이 켜졌어요");
+                gateDetail.setText("");
+                gateButtons(null, null, null, null);
+                enterApp();
+                return;
+            case "starting":
+                stepLine(gateStep3, 1, "당근망가번역기 실행 (창 여는 중)");
+                gateTitle.setText("당근 창을 여는 중…");
+                gateDetail.setText("보통 30초~1분 걸려요.");
+                break;
+            case "preparing":
+                stepLine(gateStep3, 1, installed ? "당근망가번역기 실행 (준비 중)" : "당근망가번역기 설치 중");
+                gateTitle.setText(installed ? "당근을 준비하고 있어요" : "당근을 설치하고 있어요");
+                gateDetail.setText(installed ? "Proton(Windows 실행기)을 준비하는 중이에요. 1~3분 걸릴 수 있어요."
+                        : "처음 한 번은 내려받기·설치로 10~20분 걸려요.\nDroidDeck 화면의 터미널에서 진행 상황을 볼 수 있어요.");
+                break;
+            default: { // off: 켜기 요청
+                stepLine(gateStep3, 1, "당근망가번역기 실행 요청");
+                gateTitle.setText("당근을 켜는 중…");
+                gateDetail.setText("");
+                long now = System.currentTimeMillis();
+                if (now - gateLaunchAt > 25000) {
+                    gateLaunchAt = now;
+                    requestLaunch();
+                }
+            }
+        }
+        gateButtons(null, null, "진행 상황 보기 (DroidDeck 열기)", this::openDroidDeck);
+    }
+
+    void requestLaunch() {
+        net.execute(() -> {
+            try {
+                JSONObject j = postJson("/launch", null);
+                main.post(() -> {
+                    if (!j.optBoolean("ok")) Toast.makeText(this, j.optString("error", "당근을 켜지 못했어요"), Toast.LENGTH_LONG).show();
+                    else { carrot = j.optString("carrot", carrot); updateGate(); }
+                });
+            } catch (Exception e) {
+                main.post(() -> Toast.makeText(this, "당근 켜기 요청 실패: " + e.getMessage(), Toast.LENGTH_LONG).show());
+            }
+        });
+    }
+
+    void restartCarrot() {
+        new AlertDialog.Builder(this)
+                .setTitle("당근 다시 켜기")
+                .setMessage("바꾼 설정을 적용하려고 당근을 껐다 켭니다.\n작업 중이던 내용이 있으면 당근에서 먼저 저장해 주세요.")
+                .setPositiveButton("다시 켜기", (d, w) -> net.execute(() -> {
+                    try {
+                        postJson("/restart", null);
+                        main.post(() -> { carrot = "preparing"; showGate(); gateLaunchAt = System.currentTimeMillis(); updateGate(); });
+                    } catch (Exception e) {
+                        main.post(() -> Toast.makeText(this, "실패: " + e.getMessage(), Toast.LENGTH_LONG).show());
+                    }
+                }))
+                .setNegativeButton("나중에", null)
+                .show();
+    }
+
+    // ------------------------------------------------------------------ 본 화면 (아래 탭 3개)
+
+    FrameLayout pages;
+    View[] pageViews = new View[3];
+    Button[] tabs = new Button[3];
+    int currentTab = 0;
+    TextView homeBanner;
+
+    View buildApp() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(BG);
+
+        // 머리글 (당근 상단 막대처럼)
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setBackgroundColor(RAIL);
+        header.setPadding(dp(14), dp(12), dp(14), dp(12));
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.mipmap.ic_launcher);
+        header.addView(logo, new LinearLayout.LayoutParams(dp(30), dp(30)));
+        TextView title = text("당근망가번역기", 18, TEXT, true);
+        title.setPadding(dp(10), 0, 0, 0);
+        header.addView(title, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        status = text("확인 중…", 12, SUB, true);
+        status.setPadding(dp(10), dp(5), dp(10), dp(5));
+        status.setBackground(round(CARD, 20, LINE));
+        status.setOnClickListener(v -> { if (!"running".equals(carrot)) showGate(); else openDroidDeck(); });
+        header.addView(status);
+        root.addView(header);
+        View hl = new View(this);
+        hl.setBackgroundColor(LINE);
+        root.addView(hl, lp(ViewGroup.LayoutParams.MATCH_PARENT, 1, 0));
+
+        pages = new FrameLayout(this);
+        pageViews[0] = buildHomePage();
+        pageViews[1] = buildSendPage();
+        pageViews[2] = buildSettingsPage();
+        for (View v : pageViews) pages.addView(v, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(pages, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+
+        View nl = new View(this);
+        nl.setBackgroundColor(LINE);
+        root.addView(nl, lp(ViewGroup.LayoutParams.MATCH_PARENT, 1, 0));
+        LinearLayout nav = new LinearLayout(this);
+        nav.setBackgroundColor(RAIL);
+        nav.setPadding(dp(6), dp(6), dp(6), dp(6));
+        String[] names = {"홈", "원고", "설정"};
+        for (int k = 0; k < 3; k++) {
+            final int idx = k;
+            Button b = button(names[k], RAIL, SUB, 50);
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+            b.setOnClickListener(v -> showTab(idx));
+            tabs[k] = b;
+            nav.addView(b, lp(0, dp(50), 1));
+        }
+        root.addView(nav);
+        return root;
+    }
+
+    void showTab(int idx) {
+        currentTab = idx;
+        for (int k = 0; k < 3; k++) {
+            pageViews[k].setVisibility(k == idx ? View.VISIBLE : View.GONE);
+            tabs[k].setTextColor(k == idx ? Color.WHITE : SUB);
+            tabs[k].setBackground(round(k == idx ? ELEV : RAIL, 10, 0));
+        }
+        if (idx == 0) updateHome();
+        if (idx == 2) { showSettingsList(); loadSettings(); }
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        if (inApp && currentTab == 2 && settingsDetail != null && settingsDetail.getVisibility() == View.VISIBLE) { showSettingsList(); return; }
+        if (inApp && currentTab != 0) { showTab(0); return; }
+        super.onBackPressed();
+    }
+
+    // ------------------------------------------------------------------ 홈 (당근 첫 화면과 같은 구성)
 
     View buildHomePage() {
         LinearLayout c = new LinearLayout(this);
 
-        LinearLayout st = card(c, "지금 상태");
-        deckState = text("", 15, TEXT, false);
-        carrotState = text("", 15, TEXT, false);
-        carrotState.setPadding(0, dp(6), 0, 0);
-        st.addView(deckState);
-        st.addView(carrotState);
+        homeBanner = text("", 14, TEXT, false);
+        homeBanner.setBackground(round(0xFF2A1C1C, 10, 0xFF5A2F2F));
+        homeBanner.setPadding(dp(14), dp(12), dp(14), dp(12));
+        homeBanner.setVisibility(View.GONE);
+        homeBanner.setOnClickListener(v -> showGate());
+        LinearLayout.LayoutParams bp = lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0);
+        bp.bottomMargin = dp(12);
+        c.addView(homeBanner, bp);
 
-        LinearLayout open = card(c, "당근 열기");
-        open.addView(text("DroidDeck이 켜지면 당근망가번역기가 자동으로 실행돼요. (처음 설치를 마친 뒤부터)\n이미 DroidDeck이 켜져 있으면 바탕화면의 당근 아이콘을 누르세요.", 14, SUB, false));
-        openButton = button("당근 열기", ACCENT, Color.WHITE, 60);
-        openButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-        openButton.setOnClickListener(v -> openDroidDeck());
-        addFull(open, openButton, 60, 12);
+        LinearLayout hero = new LinearLayout(this);
+        hero.setOrientation(LinearLayout.VERTICAL);
+        hero.setGravity(Gravity.CENTER_HORIZONTAL);
+        hero.setPadding(dp(8), dp(28), dp(8), dp(8));
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.mipmap.ic_launcher);
+        hero.addView(logo, new LinearLayout.LayoutParams(dp(72), dp(72)));
+        TextView t = text("망가 번역을 시작해요", 24, TEXT, true);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(0, dp(16), 0, dp(8));
+        hero.addView(t);
+        TextView d = text("이미지·폴더·ZIP을 가져와 작품과 화 단위로 저장하고, 페이지별로 번역·인페인팅·편집할 수 있어요.", 15, DIM, false);
+        d.setGravity(Gravity.CENTER);
+        hero.addView(d);
+        c.addView(hero);
 
-        LinearLayout ins = card(c, "처음 한 번: 당근 설치");
-        ins.addView(text("① 아래 버튼을 누르면 설치 명령이 복사되고 DroidDeck이 열려요.\n"
-                + "② DroidDeck 바탕화면에서 터미널(Konsole)을 열어요.\n"
-                + "③ 터미널 화면을 길게 누르거나 Ctrl+Shift+V 로 붙여넣고 Enter.\n"
-                + "④ [7단계]에서 당근 창이 뜰 때까지 기다리면 끝! (처음엔 10~20분)\n"
-                + "   이후로는 위의 '당근 열기'만 누르면 돼요.", 14, SUB, false));
-        installButton = button("설치 명령 복사 + DroidDeck 열기", CARD, TEXT, 56);
-        installButton.setOnClickListener(v -> copyAndOpen(INSTALL_CMD, "설치 명령을 복사했어요. DroidDeck 터미널에 붙여넣으세요."));
-        addFull(ins, installButton, 56, 12);
+        Button add = button("＋  새 원본 추가", ACCENT, Color.WHITE, 58);
+        add.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        add.setOnClickListener(v -> startNewOriginal(false));
+        addFull(c, add, 58, 24);
 
-        LinearLayout help = card(c, "문제가 생기면");
-        help.addView(text("당근이 안 켜지거나 멈췄을 때", 14, SUB, false));
-        Button fix = button("다시 시작 명령 복사", CARD, TEXT, 50);
+        LinearLayout row = new LinearLayout(this);
+        Button multi = button("여러 화 추가", CARD, TEXT, 52);
+        multi.setOnClickListener(v -> startNewOriginal(true));
+        LinearLayout.LayoutParams h1 = lp(0, dp(52), 1);
+        h1.rightMargin = dp(5);
+        row.addView(multi, h1);
+        Button imp = button("작업 가져오기", CARD, TEXT, 52);
+        imp.setOnClickListener(v -> importWork());
+        LinearLayout.LayoutParams h2 = lp(0, dp(52), 1);
+        h2.leftMargin = dp(5);
+        row.addView(imp, h2);
+        LinearLayout.LayoutParams rp = lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0);
+        rp.topMargin = dp(10);
+        c.addView(row, rp);
+        Button set = button("설정 열기", CARD, TEXT, 52);
+        set.setOnClickListener(v -> showTab(2));
+        addFull(c, set, 52, 10);
+
+        sectionLabel(c, "이렇게 진행돼요");
+        homeStep(c, "1", "번역 엔진 설정", "모델·OCR·하드웨어를 먼저 확인하세요.", () -> showTab(2));
+        homeStep(c, "2", "원본 가져오기", "갤러리나 내 파일에서 페이지를 골라 당근으로 보냅니다.", () -> startNewOriginal(false));
+        homeStep(c, "3", "번역 & 편집", "당근 화면에서 '새 원본 추가' → C:\\CarrotInbox 폴더를 고르고 번역하세요.", this::openDroidDeck);
+
+        sectionLabel(c, "도움말");
+        LinearLayout help = card(c, null);
+        Button open = button("당근 화면 보기 (DroidDeck 열기)", CARD, TEXT, 50);
+        open.setOnClickListener(v -> openDroidDeck());
+        addFull(help, open, 50, 0);
+        Button fix = button("당근이 멈췄을 때: 다시 시작 명령 복사", CARD, TEXT, 50);
         fix.setOnClickListener(v -> copyAndOpen(FIX_CMD, "다시 시작 명령을 복사했어요. 터미널에 붙여넣으세요."));
         addFull(help, fix, 50, 8);
-        TextView l2 = text("Claude 로그인 창이 안 뜰 때 (당근은 켜 둔 채 새 터미널에)", 14, SUB, false);
-        l2.setPadding(0, dp(12), 0, 0);
-        help.addView(l2);
-        Button login = button("로그인 명령 복사", CARD, TEXT, 50);
+        Button login = button("Claude 로그인 창이 안 뜰 때: 명령 복사", CARD, TEXT, 50);
         login.setOnClickListener(v -> copyAndOpen(LOGIN_CMD, "로그인 명령을 복사했어요. 새 터미널에 붙여넣으세요."));
         addFull(help, login, 50, 8);
         return scrollPage(c);
+    }
+
+    void homeStep(LinearLayout parent, String num, String title, String desc, Runnable onClick) {
+        LinearLayout r = new LinearLayout(this);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setBackground(round(CARD, 12, LINE));
+        r.setPadding(dp(14), dp(12), dp(14), dp(12));
+        TextView n = text(num, 15, ACCENT_BD, true);
+        n.setGravity(Gravity.CENTER);
+        n.setBackground(round(ACCENT_SOFT, 16, 0));
+        r.addView(n, new LinearLayout.LayoutParams(dp(32), dp(32)));
+        LinearLayout tx = new LinearLayout(this);
+        tx.setOrientation(LinearLayout.VERTICAL);
+        tx.setPadding(dp(12), 0, 0, 0);
+        tx.addView(text(title, 15, TEXT, true));
+        tx.addView(text(desc, 13, SUB, false));
+        r.addView(tx, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        r.addView(text("›", 22, SUB, false));
+        r.setOnClickListener(v -> onClick.run());
+        LinearLayout.LayoutParams p = lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0);
+        p.bottomMargin = dp(8);
+        parent.addView(r, p);
+    }
+
+    /** 새 원본 추가: 화 이름 → 갤러리/내 파일 → 고르면 바로 당근으로 보냄 */
+    void startNewOriginal(boolean multiChapter) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(20), dp(8), dp(20), 0);
+        TextView l = text(multiChapter ? "여러 화는 화마다 ZIP/CBZ 파일로 고르면 각각 들어가요. 묶음 이름:" : "화 이름 (당근에서 보일 폴더 이름)", 14, SUB, false);
+        box.addView(l);
+        EditText in = new EditText(this);
+        in.setSingleLine(true);
+        in.setText(chapterInput.getText().toString().trim().isEmpty() ? defaultChapterName() : chapterInput.getText().toString());
+        in.setSelectAllOnFocus(true);
+        box.addView(in);
+        new AlertDialog.Builder(this)
+                .setTitle(multiChapter ? "여러 화 추가" : "새 원본 추가")
+                .setView(box)
+                .setPositiveButton(multiChapter ? "내 파일에서 고르기" : "갤러리", (dlg, w) -> {
+                    chapterInput.setText(in.getText().toString().trim());
+                    autoSendAfterPick = true;
+                    showTab(1);
+                    if (multiChapter) pickFromFiles(); else pickFromGallery();
+                })
+                .setNeutralButton(multiChapter ? null : "내 파일", (dlg, w) -> {
+                    chapterInput.setText(in.getText().toString().trim());
+                    autoSendAfterPick = true;
+                    showTab(1);
+                    pickFromFiles();
+                })
+                .setNegativeButton("취소", null)
+                .show();
+    }
+
+    void importWork() {
+        new AlertDialog.Builder(this)
+                .setTitle("작업 가져오기")
+                .setMessage("다른 사람이 공유한 작업 파일(ZIP 등)을 고르면 C:\\CarrotInbox 로 보내요.\n그다음 당근 화면의 '작업 가져오기'에서 그 파일을 고르세요.")
+                .setPositiveButton("내 파일에서 고르기", (d, w) -> {
+                    chapterInput.setText("가져온작업_" + new SimpleDateFormat("MMdd_HHmm", Locale.KOREA).format(new Date()));
+                    autoSendAfterPick = true;
+                    showTab(1);
+                    pickFromFiles();
+                })
+                .setNegativeButton("취소", null)
+                .show();
     }
 
     boolean droidDeckInstalled() {
@@ -298,13 +662,14 @@ public class MainActivity extends Activity {
     }
 
     void updateHome() {
-        if (deckState == null) return;
-        boolean deck = droidDeckInstalled();
-        deckState.setText(deck ? "✔ DroidDeck 앱 설치됨" : "✘ DroidDeck 앱이 없어요 (먼저 설치하세요)");
-        deckState.setTextColor(deck ? TEXT : ERR);
-        carrotState.setText(connected ? "✔ 당근망가번역기 실행 중 (원고 보내기 가능)" : "○ 당근망가번역기 꺼짐 — '당근 열기'를 누르세요");
-        carrotState.setTextColor(connected ? OK : SUB);
-        openButton.setText(deck ? "당근 열기" : "DroidDeck 설치하러 가기");
+        if (homeBanner == null) return;
+        if (!connected || !"running".equals(carrot)) {
+            homeBanner.setText(!connected ? "● DroidDeck 연결이 끊겼어요. 눌러서 다시 연결하고 당근 켜기"
+                    : "● 당근이 꺼져 있어요. 눌러서 당근 켜기");
+            homeBanner.setVisibility(View.VISIBLE);
+        } else {
+            homeBanner.setVisibility(View.GONE);
+        }
     }
 
     void copyAndOpen(String cmd, String toast) {
@@ -314,15 +679,334 @@ public class MainActivity extends Activity {
         openDroidDeck();
     }
 
-    // ------------------------------------------------------------------ 화면 설정
+    // ------------------------------------------------------------------ 설정 (당근 설정 화면과 같은 메뉴)
+
+    static final class Opt {
+        final String value, label, desc;
+        Opt(String value, String label, String desc) { this.value = value; this.label = label; this.desc = desc; }
+    }
+
+    static Opt o(String v, String l, String d) { return new Opt(v, l, d); }
+
+    static final Opt[] LOCALES = {o("ko", "한국어", null), o("ja", "日本語", null), o("en", "English", null), o("zh-Hans", "简体中文", null), o("zh-Hant", "繁體中文", null)};
+    static final Opt[] ON_OFF = {o("true", "켜기", null), o("false", "끄기", null)};
+    static final Opt[] PROVIDERS = {
+            o("gemma", "Gemma 로컬", "PC에서 Gemma 모델을 직접 실행합니다. (폰에서는 매우 느리거나 실행되지 않을 수 있어요)"),
+            o("openai-codex", "Codex", "앱에 내장된 공식 Codex App Server와 ChatGPT 계정으로 번역합니다."),
+            o("claude-code", "Claude Code", "Claude 계정으로 번역합니다. (폰에서 추천)"),
+            o("openai-api", "API", "OpenAI 호환 API 엔드포인트를 사용합니다. (키는 당근 화면에서 입력)")};
+    static final Opt[] SOURCE_LANGS = {o("auto", "자동", null), o("ja", "일본어", null), o("en", "영어", null), o("zh-Hans", "중국어 간체", null), o("zh-Hant", "중국어 번체", null), o("ko", "한국어", null)};
+    static final Opt[] TARGET_LANGS = {o("ko", "한국어", null), o("en", "영어", null), o("ja", "일본어", null), o("zh-Hans", "중국어 간체", null), o("zh-Hant", "중국어 번체", null)};
+    static final Opt[] OCR_PIPELINES = {
+            o("hayai", "HayaiOCR", "텍스트 검출기가 일반 텍스트와 효과음 영역을 분리하고 Hayai OCR이 각 영역만 판독합니다. (추천)"),
+            o("hunyuan", "HunyuanOCR 1.5", "고정 영역을 하나씩 읽는 다국어 OCR. 폰에서는 무거워요."),
+            o("paddle-legacy", "PaddleOCR(레거시)", "기존 Paddle OCR 조각과 Gemma 병합 방식을 그대로 사용합니다.")};
+    static final Opt[] OCR_DEVICES = {
+            o("cpu", "CPU", "CPU로 OCR을 실행합니다. 폰(DroidDeck)에서는 이것만 동작해요."),
+            o("gpu", "GPU", "NVIDIA/AMD/Intel GPU용. 폰에서는 쓸 수 없어요.")};
+    static final Opt[] INPAINT_MODELS = {
+            o("aot-inpainting", "AOT 최소", "가장 가벼운 Koharu AOT 인페인팅입니다. (폰에서 추천)"),
+            o("lama-manga", "LaMa 절약", "망가에 특화된 가볍고 빠른 LaMa 인페인팅입니다."),
+            o("qwen-image-2.1", "Qwen Image 2.1", "GPU(CUDA/ROCm/Vulkan/Metal)로 원문을 제거합니다. 폰에서는 동작하지 않아요."),
+            o("flux-klein", "Flux 풀로드", "품질 우선의 Flux 인페인팅 모델입니다. 고성능 GPU가 필요해요.")};
+    static final Opt[] GRAPHICS_GPU = {o("auto", "자동", "보통은 이것을 쓰세요."), o("high-performance", "고성능 GPU", "그래픽 GPU 변경: 당근 재시작 후 적용")};
+
+    final Map<String, Object> settingValues = new HashMap<>();
+    final Set<String> pendingKeys = new HashSet<>();
+    String hardwareInfo = "";
+    boolean settingsFound = false;
+
+    FrameLayout settingsFrame;
+    View settingsListView;
+    ScrollView settingsDetail;
+    LinearLayout detailContent;
+    TextView settingsNote, settingsListNote;
+    Button restartButton, listRestartButton;
+    String currentSection = null;
+
+    View buildSettingsPage() {
+        settingsFrame = new FrameLayout(this);
+
+        LinearLayout c = new LinearLayout(this);
+        TextView h = text("설정", 22, TEXT, true);
+        h.setPadding(dp(4), dp(6), 0, dp(2));
+        c.addView(h);
+        settingsListNote = text("", 13, SUB, false);
+        settingsListNote.setPadding(dp(4), 0, dp(4), dp(4));
+        c.addView(settingsListNote);
+        listRestartButton = button("지금 당근 다시 켜서 적용", ACCENT, Color.WHITE, 48);
+        listRestartButton.setOnClickListener(v -> restartCarrot());
+        addFull(c, listRestartButton, 48, 6);
+
+        sectionLabel(c, "기본");
+        settingsRow(c, "일반", "앱 언어 · 시작할 때 업데이트 확인", "general");
+        settingsRow(c, "기본 서식", "새 텍스트 블록의 글꼴·크기·정렬", "format");
+        settingsRow(c, "단축키", "키보드 단축키", "shortcuts");
+        sectionLabel(c, "AI 모델");
+        settingsRow(c, "번역", "번역 엔진 · 원문/번역 언어", "translation");
+        settingsRow(c, "OCR", "텍스트 영역 검출 방식 · OCR 장치", "ocr");
+        settingsRow(c, "이미지 · 원문 제거", "인페인팅 모델", "image");
+        settingsRow(c, "인터넷 조사", "Tavily 웹 검색", "research");
+        settingsRow(c, "하드웨어", "GPU 정보 · 그래픽 GPU", "hardware");
+        sectionLabel(c, "DroidDeck");
+        settingsRow(c, "DroidDeck 화면", "당근 창 크기 · 배율 · 자동 실행", "droiddeck");
+        settingsListView = scrollPage(c);
+        settingsFrame.addView(settingsListView);
+
+        detailContent = new LinearLayout(this);
+        settingsDetail = (ScrollView) scrollPage(detailContent);
+        settingsDetail.setVisibility(View.GONE);
+        settingsFrame.addView(settingsDetail);
+        return settingsFrame;
+    }
+
+    void settingsRow(LinearLayout parent, String title, String desc, String key) {
+        LinearLayout r = new LinearLayout(this);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setBackground(round(CARD, 12, LINE));
+        r.setPadding(dp(16), dp(14), dp(14), dp(14));
+        LinearLayout tx = new LinearLayout(this);
+        tx.setOrientation(LinearLayout.VERTICAL);
+        tx.addView(text(title, 16, TEXT, true));
+        tx.addView(text(desc, 13, SUB, false));
+        r.addView(tx, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        r.addView(text("›", 22, SUB, false));
+        r.setOnClickListener(v -> openSection(key, title));
+        LinearLayout.LayoutParams p = lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0);
+        p.bottomMargin = dp(8);
+        parent.addView(r, p);
+    }
+
+    void showSettingsList() {
+        currentSection = null;
+        if (settingsDetail == null) return;
+        settingsDetail.setVisibility(View.GONE);
+        settingsListView.setVisibility(View.VISIBLE);
+        updateSettingsNotes();
+    }
+
+    void openSection(String key, String title) {
+        currentSection = key;
+        currentSectionTitle = title;
+        settingsListView.setVisibility(View.GONE);
+        settingsDetail.setVisibility(View.VISIBLE);
+        settingsDetail.scrollTo(0, 0);
+        renderSection();
+        if ("droiddeck".equals(key)) loadConfig();
+    }
+
+    String currentSectionTitle = "";
+
+    void renderSection() {
+        if (currentSection == null) return;
+        LinearLayout c = detailContent;
+        c.removeAllViews();
+        TextView back = text("‹  설정", 16, ACCENT_BD, true);
+        back.setPadding(dp(2), dp(6), dp(12), dp(6));
+        back.setOnClickListener(v -> showSettingsList());
+        c.addView(back);
+        TextView h = text(currentSectionTitle, 22, TEXT, true);
+        h.setPadding(dp(4), dp(4), 0, dp(4));
+        c.addView(h);
+        settingsNote = text("", 13, SUB, false);
+        settingsNote.setPadding(dp(4), 0, dp(4), dp(4));
+        c.addView(settingsNote);
+        restartButton = button("지금 당근 다시 켜서 적용", ACCENT, Color.WHITE, 48);
+        restartButton.setOnClickListener(v -> restartCarrot());
+        addFull(c, restartButton, 48, 6);
+
+        switch (currentSection) {
+            case "general":
+                optionGroup(c, "앱 언어", "ui.locale", LOCALES, true);
+                optionGroup(c, "시작할 때 업데이트 확인", "ui.checkUpdatesOnStartup", ON_OFF, true);
+                break;
+            case "translation":
+                optionGroup(c, "번역 엔진", "modelProvider", PROVIDERS, false);
+                infoCard(c, "로그인", "Claude Code·Codex 로그인과 API 키 입력은 보안상 당근 화면에서 해요.\nClaude 로그인 창이 안 뜨면 홈 → 도움말의 '로그인 명령 복사'를 쓰세요.", "당근 화면 열기");
+                optionGroup(c, "원문 언어", "translation.sourceLanguage", SOURCE_LANGS, true);
+                optionGroup(c, "번역 언어", "translation.targetLanguage", TARGET_LANGS, true);
+                break;
+            case "ocr":
+                optionGroup(c, "텍스트 영역 검출 방식", "ocr.pipeline", OCR_PIPELINES, false);
+                optionGroup(c, "OCR 장치", "ocr.device", OCR_DEVICES, false);
+                break;
+            case "image":
+                optionGroup(c, "인페인팅 모델", "inpainting.model", INPAINT_MODELS, false);
+                infoCard(c, "Codex 이미지 도구", "Codex 이미지 편집·원문 제거 옵션은 당근 화면에서 바꿀 수 있어요.", "당근 화면 열기");
+                break;
+            case "research":
+                infoCard(c, "Tavily API 키", "인터넷 조사에 쓰는 Tavily 키는 암호화되어 저장돼서, 당근 화면의 '인터넷 조사'에서 입력해야 해요.\n남은 크레딧도 그 화면에서 볼 수 있어요.", "당근 화면 열기");
+                break;
+            case "hardware":
+                infoCard(c, "감지된 하드웨어", hardwareInfo.isEmpty() ? "당근을 한 번 켜면 GPU 정보가 여기에 나와요.\n폰(DroidDeck)에서는 Windows용 GPU 가속을 쓸 수 없어서 CPU로 동작해요." : hardwareInfo, null);
+                optionGroup(c, "그래픽 GPU", "hardware.graphicsGpuPreference", GRAPHICS_GPU, false);
+                infoCard(c, "권장값 적용", "GPU별 권장값 적용은 당근 화면의 '하드웨어'에서 할 수 있어요.\n폰에서는 OCR=CPU, 인페인팅=AOT 최소, 번역=Claude Code 를 추천해요.", null);
+                break;
+            case "format":
+                infoCard(c, "기본 서식", "글꼴·크기·줄 간격·정렬 같은 기본 서식은 미리보기를 보면서 바꿔야 해서 당근 화면에서 바꿔요.", "당근 화면 열기");
+                break;
+            case "shortcuts":
+                infoCard(c, "단축키", "단축키는 키보드용이라 당근 화면에서 바꿔요.\nDroidDeck에 키보드를 연결했다면 Ctrl+K 로 명령 팔레트를 열 수 있어요.", "당근 화면 열기");
+                break;
+            case "droiddeck":
+                buildDroidDeckSection(c);
+                break;
+        }
+        updateSettingsNotes();
+    }
+
+    void infoCard(LinearLayout parent, String title, String body, String buttonLabel) {
+        LinearLayout k = card(parent, title);
+        k.addView(text(body, 14, DIM, false));
+        if (buttonLabel != null) {
+            Button b = button(buttonLabel, CARD, TEXT, 46);
+            b.setOnClickListener(v -> openDroidDeck());
+            addFull(k, b, 46, 10);
+        }
+    }
+
+    /** 당근 설정 화면의 라디오 목록처럼: 고르면 바로 저장 */
+    void optionGroup(LinearLayout parent, String title, String key, Opt[] opts, boolean compact) {
+        sectionLabel(parent, title + (pendingKeys.contains(key) ? "  · 적용 대기" : ""));
+        Object cur = settingValues.get(key);
+        String curS = cur == null ? null : String.valueOf(cur);
+        if (compact) {
+            // 짧은 선택지는 칩 모양으로 여러 줄
+            LinearLayout row = null;
+            for (int k = 0; k < opts.length; k++) {
+                if (k % 3 == 0) {
+                    row = new LinearLayout(this);
+                    LinearLayout.LayoutParams rp = lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0);
+                    rp.bottomMargin = dp(6);
+                    parent.addView(row, rp);
+                }
+                Opt op = opts[k];
+                boolean on = op.value.equals(curS);
+                Button b = button(op.label, on ? ACCENT : CARD, on ? Color.WHITE : TEXT, 46);
+                b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+                b.setOnClickListener(v -> saveSetting(key, op.value));
+                LinearLayout.LayoutParams bp = lp(0, dp(46), 1);
+                bp.rightMargin = dp(6);
+                row.addView(b, bp);
+            }
+            if (opts.length % 3 != 0) for (int k = opts.length % 3; k < 3; k++) row.addView(new View(this), lp(0, dp(46), 1));
+            return;
+        }
+        for (Opt op : opts) {
+            boolean on = op.value.equals(curS);
+            LinearLayout r = new LinearLayout(this);
+            r.setGravity(Gravity.CENTER_VERTICAL);
+            r.setBackground(round(on ? ACCENT_SOFT : CARD, 12, on ? ACCENT_BD : LINE));
+            r.setPadding(dp(14), dp(12), dp(14), dp(12));
+            TextView radio = text(on ? "◉" : "○", 20, on ? ACCENT_BD : SUB, false);
+            r.addView(radio);
+            LinearLayout tx = new LinearLayout(this);
+            tx.setOrientation(LinearLayout.VERTICAL);
+            tx.setPadding(dp(12), 0, 0, 0);
+            tx.addView(text(op.label, 15, TEXT, true));
+            if (op.desc != null) tx.addView(text(op.desc, 13, SUB, false));
+            r.addView(tx, lp(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            r.setOnClickListener(v -> saveSetting(key, op.value));
+            LinearLayout.LayoutParams p = lp(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0);
+            p.bottomMargin = dp(8);
+            parent.addView(r, p);
+        }
+    }
+
+    void updateSettingsNotes() {
+        String base;
+        if (!connected) base = "DroidDeck에 연결되지 않아 저장할 수 없어요. (상단의 상태 표시를 눌러 연결)";
+        else if (!settingsFound) base = "당근을 한 번 켜서 설정 파일이 생기면, 여기서 고른 값이 그때 적용돼요.";
+        else if (!pendingKeys.isEmpty() && "running".equals(carrot)) base = "바꾼 설정 " + pendingKeys.size() + "개가 적용 대기 중이에요. 당근을 다시 켜면 적용돼요.";
+        else base = "고르면 바로 저장돼요. 당근에서 바꾼 값도 여기 그대로 보여요.";
+        boolean showRestart = connected && !pendingKeys.isEmpty() && "running".equals(carrot);
+        if (settingsListNote != null) { settingsListNote.setText(base); listRestartButton.setVisibility(showRestart ? View.VISIBLE : View.GONE); }
+        if (settingsNote != null && !"droiddeck".equals(currentSection)) { settingsNote.setText(base); restartButton.setVisibility(showRestart ? View.VISIBLE : View.GONE); }
+        else if (restartButton != null) restartButton.setVisibility(View.GONE);
+    }
+
+    void applySettingsJson(JSONObject j) {
+        JSONObject v = j.optJSONObject("values");
+        if (v != null) {
+            settingValues.clear();
+            for (java.util.Iterator<String> it = v.keys(); it.hasNext(); ) {
+                String k = it.next();
+                settingValues.put(k, v.opt(k));
+            }
+        }
+        pendingKeys.clear();
+        JSONArray p = j.optJSONArray("pending");
+        if (p != null) for (int k = 0; k < p.length(); k++) pendingKeys.add(p.optString(k));
+        settingsFound = j.optBoolean("found", false);
+        carrot = j.optString("carrot", carrot);
+        JSONObject hw = j.optJSONObject("hardware");
+        StringBuilder sb = new StringBuilder();
+        if (hw != null) {
+            String name = hw.optString("gpuName", "");
+            if (!name.isEmpty() && !"null".equals(name)) sb.append("GPU: ").append(name).append('\n');
+            String vendor = hw.optString("gpuVendor", "");
+            if (!vendor.isEmpty() && !"null".equals(vendor)) sb.append("제조사: ").append(vendor).append('\n');
+            long mem = hw.optLong("gpuMemoryMb", 0);
+            if (mem > 0) sb.append("GPU 메모리: ").append(mem / 1024.0 > 1 ? String.format(Locale.KOREA, "%.1f GB", mem / 1024.0) : mem + " MB").append('\n');
+        }
+        hardwareInfo = sb.toString().trim();
+        if (currentSection != null && !"droiddeck".equals(currentSection)) renderSection();
+        updateSettingsNotes();
+    }
+
+    void loadSettings() {
+        if (!connected) { updateSettingsNotes(); return; }
+        net.execute(() -> {
+            try {
+                JSONObject j = getJson("/settings");
+                main.post(() -> applySettingsJson(j));
+            } catch (Exception e) {
+                main.post(() -> { if (settingsListNote != null) settingsListNote.setText("설정을 불러오지 못했어요: " + e.getMessage()); });
+            }
+        });
+    }
+
+    void saveSetting(String key, String value) {
+        if (!connected) {
+            Toast.makeText(this, "DroidDeck에 연결되지 않았어요.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        Object typed = "true".equals(value) ? Boolean.TRUE : "false".equals(value) ? Boolean.FALSE : value;
+        settingValues.put(key, typed);
+        renderSection();
+        net.execute(() -> {
+            try {
+                JSONObject body = new JSONObject();
+                body.put(key, typed);
+                JSONObject j = postJson("/settings", body);
+                main.post(() -> {
+                    if (j.optBoolean("ok")) {
+                        applySettingsJson(j);
+                        Toast.makeText(this, j.optString("note", "저장했어요"), Toast.LENGTH_SHORT).show();
+                    } else {
+                        Toast.makeText(this, "저장 실패: " + j.optString("error"), Toast.LENGTH_LONG).show();
+                        loadSettings();
+                    }
+                });
+            } catch (Exception e) {
+                main.post(() -> { Toast.makeText(this, "저장 실패: " + e.getMessage(), Toast.LENGTH_LONG).show(); loadSettings(); });
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------ DroidDeck 화면 (carrot.sh 설정: 배율·창·자동 실행)
+
+    String scaleSel = "1.0", windowSel = "maximized", autoSel = "on";
+    final List<Button> scaleButtons = new ArrayList<>(), windowButtons = new ArrayList<>(), autoButtons = new ArrayList<>();
+    TextView configNote;
 
     Button segButton(LinearLayout row, List<Button> group, String label, String value, Runnable onPick) {
-        Button b = button(label, CARD, TEXT, 48);
+        Button b = button(label, CARD, TEXT, 46);
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         b.setTag(value);
         b.setOnClickListener(v -> onPick.run());
         group.add(b);
-        LinearLayout.LayoutParams p = lp(0, dp(48), 1);
+        LinearLayout.LayoutParams p = lp(0, dp(46), 1);
         p.rightMargin = dp(6);
         row.addView(b, p);
         return b;
@@ -331,20 +1015,20 @@ public class MainActivity extends Activity {
     void paintGroup(List<Button> group, String selected) {
         for (Button b : group) {
             boolean on = selected.equals(b.getTag());
-            b.setBackground(round(on ? ACCENT : CARD, 12, on ? 0 : LINE));
+            b.setBackground(round(on ? ACCENT : CARD, 10, on ? ACCENT_BD : LINE));
             b.setTextColor(on ? Color.WHITE : TEXT);
         }
     }
 
-    View buildSettingsPage() {
-        LinearLayout c = new LinearLayout(this);
-
+    void buildDroidDeckSection(LinearLayout c) {
+        scaleButtons.clear();
+        windowButtons.clear();
+        autoButtons.clear();
         LinearLayout sc = card(c, "글자·버튼 크기 (화면 배율)");
-        sc.addView(text("크게 할수록 손가락으로 누르기 쉬워지고, 당근이 좁은 화면용 배치로 바뀌어요.", 14, SUB, false));
+        sc.addView(text("보통(1배)을 추천해요. 크게 하면 당근 창이 폰 화면보다 커져서 잘릴 수 있어요.", 13, SUB, false));
         LinearLayout r1 = new LinearLayout(this);
         r1.setPadding(0, dp(10), 0, 0);
-        String[] scales = {"1.0", "1.25", "1.5", "1.75", "2.0"};
-        for (String v : scales) segButton(r1, scaleButtons, v.equals("1.0") ? "보통" : v + "배", v, () -> { scaleSel = v; paintAll(); });
+        for (String v : new String[]{"1.0", "1.25", "1.5"}) segButton(r1, scaleButtons, v.equals("1.0") ? "보통" : v + "배", v, () -> { scaleSel = v; paintAll(); });
         sc.addView(r1);
 
         LinearLayout wc = card(c, "당근 창 모양");
@@ -353,25 +1037,21 @@ public class MainActivity extends Activity {
         segButton(r2, windowButtons, "전체 화면", "fullscreen", () -> { windowSel = "fullscreen"; paintAll(); });
         segButton(r2, windowButtons, "보통 창", "normal", () -> { windowSel = "normal"; paintAll(); });
         wc.addView(r2);
-        TextView wn = text("전체 화면은 DroidDeck 작업 표시줄까지 가려요. 터미널을 보려면 '꽉 차게'를 추천해요.", 13, SUB, false);
-        wn.setPadding(0, dp(8), 0, 0);
-        wc.addView(wn);
 
         LinearLayout ac = card(c, "DroidDeck 켤 때 당근 자동 실행");
         LinearLayout r3 = new LinearLayout(this);
         segButton(r3, autoButtons, "켜기", "on", () -> { autoSel = "on"; paintAll(); });
         segButton(r3, autoButtons, "끄기", "off", () -> { autoSel = "off"; paintAll(); });
         ac.addView(r3);
+        ac.addView(text("꺼도 이 앱을 열면 당근이 켜져요.", 13, SUB, false));
 
-        settingsNote = text("", 14, SUB, false);
-        settingsNote.setPadding(dp(4), 0, dp(4), dp(10));
-        c.addView(settingsNote);
-        Button save = button("저장", ACCENT, Color.WHITE, 58);
-        save.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        configNote = text("", 14, SUB, false);
+        configNote.setPadding(dp(4), 0, dp(4), dp(10));
+        c.addView(configNote);
+        Button save = button("저장", ACCENT, Color.WHITE, 54);
         save.setOnClickListener(v -> saveConfig());
-        addFull(c, save, 58, 0);
+        addFull(c, save, 54, 0);
         paintAll();
-        return scrollPage(c);
     }
 
     void paintAll() {
@@ -382,7 +1062,7 @@ public class MainActivity extends Activity {
 
     void applyConfigJson(JSONObject j) {
         String sc = j.optString("scale", scaleSel);
-        for (String v : new String[]{"1.0", "1.25", "1.5", "1.75", "2.0"}) if (Math.abs(Double.parseDouble(v) - parseD(sc)) < 0.01) sc = v;
+        for (String v : new String[]{"1.0", "1.25", "1.5"}) if (Math.abs(Double.parseDouble(v) - parseD(sc)) < 0.01) sc = v;
         scaleSel = sc;
         windowSel = j.optString("window", windowSel);
         autoSel = j.optString("autostart", autoSel);
@@ -390,64 +1070,158 @@ public class MainActivity extends Activity {
     }
 
     static double parseD(String s) {
-        try { return Double.parseDouble(s); } catch (Exception e) { return 1.5; }
+        try { return Double.parseDouble(s); } catch (Exception e) { return 1.0; }
     }
 
     void loadConfig() {
-        if (settingsNote == null) return;
-        settingsNote.setTextColor(SUB);
+        if (configNote == null) return;
+        configNote.setTextColor(SUB);
         if (!connected) {
-            settingsNote.setText("설정은 당근이 켜져 있을 때 저장할 수 있어요. (홈 → 당근 열기)\n터미널에서는: bash ~/carrot.sh mobile 1.5 maximized");
+            configNote.setText("DroidDeck에 연결되면 저장할 수 있어요.\n터미널에서는: bash ~/carrot.sh mobile 1 maximized");
             return;
         }
-        settingsNote.setText("현재 설정을 불러오는 중…");
+        configNote.setText("현재 설정을 불러오는 중…");
         net.execute(() -> {
             try {
-                HttpURLConnection c = (HttpURLConnection) new URL(SERVER + "/config").openConnection();
-                c.setConnectTimeout(2000);
-                c.setReadTimeout(3000);
-                JSONObject j = new JSONObject(readAll(c.getInputStream()));
-                c.disconnect();
-                main.post(() -> { applyConfigJson(j); settingsNote.setText("바꾼 뒤 '저장'을 누르고, 당근을 껐다 켜면 적용돼요."); });
+                JSONObject j = getJson("/config");
+                main.post(() -> { applyConfigJson(j); configNote.setText("바꾼 뒤 '저장'을 누르세요. 당근을 다시 켜면 적용돼요."); });
             } catch (Exception e) {
-                main.post(() -> settingsNote.setText("설정을 불러오지 못했어요: " + e.getMessage()));
+                main.post(() -> configNote.setText("설정을 불러오지 못했어요: " + e.getMessage()));
             }
         });
     }
 
     void saveConfig() {
         if (!connected) {
-            Toast.makeText(this, "당근이 꺼져 있어요. 먼저 '당근 열기'를 눌러 주세요.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "DroidDeck에 연결되지 않았어요.", Toast.LENGTH_LONG).show();
             return;
         }
         final String q = "/config?scale=" + scaleSel + "&window=" + windowSel + "&autostart=" + autoSel;
         net.execute(() -> {
             try {
-                HttpURLConnection c = (HttpURLConnection) new URL(SERVER + q).openConnection();
-                c.setRequestMethod("POST");
-                c.setDoOutput(true);
-                c.setFixedLengthStreamingMode(0);
-                c.setConnectTimeout(2000);
-                c.setReadTimeout(3000);
-                c.getOutputStream().close();
-                int code = c.getResponseCode();
-                JSONObject j = new JSONObject(readAll(code < 400 ? c.getInputStream() : c.getErrorStream()));
-                c.disconnect();
+                JSONObject j = postJson(q, null);
                 main.post(() -> {
                     if (j.optBoolean("ok")) {
                         applyConfigJson(j);
-                        settingsNote.setText("✔ 저장했어요. 당근 창을 닫고 '당근 열기'(또는 바탕화면 아이콘)로 다시 켜면 적용돼요.");
-                        settingsNote.setTextColor(OK);
+                        configNote.setText("✔ 저장했어요. 당근을 다시 켜면 적용돼요.");
+                        configNote.setTextColor(OK);
+                        if ("running".equals(carrot)) {
+                            pendingKeys.add("droiddeck");
+                            updateSettingsNotes();
+                            restartButton.setVisibility(View.VISIBLE);
+                        }
                     } else {
-                        settingsNote.setText("저장 실패: " + j.optString("error"));
-                        settingsNote.setTextColor(ERR);
+                        configNote.setText("저장 실패: " + j.optString("error"));
+                        configNote.setTextColor(ERR);
                     }
                 });
             } catch (Exception e) {
-                main.post(() -> { settingsNote.setText("저장 실패: " + e.getMessage()); settingsNote.setTextColor(ERR); });
+                main.post(() -> { configNote.setText("저장 실패: " + e.getMessage()); configNote.setTextColor(ERR); });
             }
         });
     }
+
+    // ------------------------------------------------------------------ 도우미와 통신
+
+    static JSONObject readJson(HttpURLConnection c) throws Exception {
+        int code = c.getResponseCode();
+        InputStream in = code < 400 ? c.getInputStream() : c.getErrorStream();
+        String body = in == null ? "{}" : readAll(in);
+        c.disconnect();
+        return new JSONObject(body);
+    }
+
+    static JSONObject getJson(String path) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(SERVER + path).openConnection();
+        c.setConnectTimeout(2000);
+        c.setReadTimeout(5000);
+        return readJson(c);
+    }
+
+    static JSONObject postJson(String path, JSONObject body) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(SERVER + path).openConnection();
+        c.setRequestMethod("POST");
+        c.setDoOutput(true);
+        c.setConnectTimeout(2000);
+        c.setReadTimeout(8000);
+        byte[] data = body == null ? new byte[0] : body.toString().getBytes("UTF-8");
+        c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+        c.setFixedLengthStreamingMode(data.length);
+        try (OutputStream out = c.getOutputStream()) { out.write(data); }
+        return readJson(c);
+    }
+
+    boolean pinging = false;
+
+    final Runnable pingLoop = new Runnable() {
+        @Override
+        public void run() {
+            if (!resumed) return;
+            if (!pinging && !sending) {
+                pinging = true;
+                poll.execute(() -> {
+                    JSONObject j = null;
+                    try {
+                        HttpURLConnection c = (HttpURLConnection) new URL(SERVER + "/ping").openConnection();
+                        c.setConnectTimeout(1200);
+                        c.setReadTimeout(4000);
+                        JSONObject r = readJson(c);
+                        if ("carrot-droiddeck-inbox".equals(r.optString("app"))) j = r;
+                    } catch (Exception ignored) {
+                    }
+                    final JSONObject fin = j;
+                    main.post(() -> { pinging = false; onPing(fin); });
+                });
+            }
+            main.postDelayed(this, inApp ? 3000 : 1500);
+        }
+    };
+
+    void onPing(JSONObject j) {
+        boolean wasConnected = connected;
+        String wasCarrot = carrot;
+        connected = j != null;
+        if (j != null) {
+            helperVersion = j.optInt("version", 0);
+            installed = j.optBoolean("installed", false);
+            carrot = helperVersion >= HELPER_MIN_VERSION ? j.optString("carrot", "off") : "running";
+        } else {
+            carrot = "unknown";
+        }
+        boolean running = connected && "running".equals(carrot);
+        status.setText(running ? "● 당근 켜짐" : !connected ? "● 연결 안 됨" : "off".equals(carrot) ? "● 당근 꺼짐" : "● 켜는 중");
+        status.setTextColor(running ? OK : !connected ? ERR : "off".equals(carrot) ? ERR : ACCENT_BD);
+        if (!inApp) updateGate();
+        updateHome();
+        if (connected && (!wasConnected || !carrot.equals(wasCarrot)) && currentTab == 2 && inApp) loadSettings();
+        else updateSettingsNotes();
+    }
+
+    static String readAll(InputStream in) throws java.io.IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        in.close();
+        return out.toString("UTF-8");
+    }
+
+    void openDroidDeck() {
+        Intent launch = getPackageManager().getLaunchIntentForPackage(DROIDDECK_PACKAGE);
+        if (launch == null) {
+            Toast.makeText(this, "DroidDeck 앱을 찾지 못했어요. 설치 페이지를 엽니다.", Toast.LENGTH_LONG).show();
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + DROIDDECK_PACKAGE)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (Exception e) {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=" + DROIDDECK_PACKAGE)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            }
+            return;
+        }
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        startActivity(launch);
+    }
+
+    // ------------------------------------------------------------------ 원고 보내기
 
     // ------------------------------------------------------------------ 원고 보내기
 
@@ -456,7 +1230,10 @@ public class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(dp(16), dp(4), dp(16), dp(12));
 
-        TextView sub = text("원고 사진을 골라 DroidDeck의 당근망가번역기로 보냅니다.\n당근에서 '새 원본 추가'를 누르면 받은 폴더(C:\\CarrotInbox)가 바로 열려요.", 14, SUB, false);
+        TextView head = text("원고", 22, TEXT, true);
+        head.setPadding(dp(4), dp(6), 0, dp(2));
+        root.addView(head);
+        TextView sub = text("고른 페이지가 당근망가번역기의 C:\\CarrotInbox\\<화 이름> 폴더로 들어가요.\n당근 화면에서 '새 원본 추가'를 누르면 그 폴더가 바로 열려요.", 14, SUB, false);
         sub.setPadding(0, 0, 0, dp(12));
         root.addView(sub);
 
@@ -476,12 +1253,12 @@ public class MainActivity extends Activity {
         // 고르기 버튼
         LinearLayout pickRow = new LinearLayout(this);
         pickRow.setPadding(0, dp(12), 0, dp(8));
-        Button gallery = button("갤러리에서 고르기", CARD, TEXT, 56);
-        Button files = button("내 파일에서 고르기", CARD, TEXT, 56);
-        LinearLayout.LayoutParams half = lp(0, dp(56), 1);
+        Button gallery = button("갤러리", CARD, TEXT, 54);
+        Button files = button("내 파일", CARD, TEXT, 54);
+        LinearLayout.LayoutParams half = lp(0, dp(54), 1);
         half.rightMargin = dp(6);
         pickRow.addView(gallery, half);
-        LinearLayout.LayoutParams half2 = lp(0, dp(56), 1);
+        LinearLayout.LayoutParams half2 = lp(0, dp(54), 1);
         half2.leftMargin = dp(6);
         pickRow.addView(files, half2);
         root.addView(pickRow);
@@ -506,7 +1283,7 @@ public class MainActivity extends Activity {
 
         // 미리보기 그리드
         FrameLayout gridBox = new FrameLayout(this);
-        gridBox.setBackground(round(0xFF181818, 14, LINE));
+        gridBox.setBackground(round(RAIL, 12, LINE));
         grid = new GridView(this);
         grid.setNumColumns(3);
         grid.setHorizontalSpacing(dp(6));
@@ -524,7 +1301,7 @@ public class MainActivity extends Activity {
             return true;
         });
         gridBox.addView(grid, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        emptyText = text("아직 고른 사진이 없어요.\n위 버튼으로 고르거나,\n갤러리에서 '공유 → 당근 보내기'를 누르세요.", 14, SUB, false);
+        emptyText = text("아직 고른 페이지가 없어요.\n갤러리·내 파일에서 고르거나,\n갤러리에서 '공유 → DroidDeck 당근으로 보내기'를 누르세요.", 14, SUB, false);
         emptyText.setGravity(Gravity.CENTER);
         gridBox.addView(emptyText, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         root.addView(gridBox, lp(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
@@ -538,7 +1315,7 @@ public class MainActivity extends Activity {
 
         // 결과 안내
         resultText = text("", 14, TEXT, false);
-        resultText.setBackground(round(0xFF1C2A1E, 12, 0xFF2F5A35));
+        resultText.setBackground(round(0xFF1C2A1E, 10, 0xFF2F5A35));
         resultText.setPadding(dp(14), dp(12), dp(14), dp(12));
         resultText.setVisibility(View.GONE);
         resultText.setTextIsSelectable(true);
@@ -549,7 +1326,7 @@ public class MainActivity extends Activity {
         // 보내기 / DroidDeck 열기
         LinearLayout bottom = new LinearLayout(this);
         bottom.setPadding(0, dp(12), 0, 0);
-        openDeckButton = button("DroidDeck 열기", CARD, TEXT, 60);
+        openDeckButton = button("당근 화면 보기", CARD, TEXT, 60);
         sendButton = button("당근으로 보내기", ACCENT, Color.WHITE, 60);
         sendButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
         LinearLayout.LayoutParams ob = lp(0, dp(60), 2);
@@ -573,6 +1350,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         resumed = true;
+        main.removeCallbacks(pingLoop);
         pingLoop.run();
     }
 
@@ -588,6 +1366,7 @@ public class MainActivity extends Activity {
         super.onDestroy();
         thumbs.shutdownNow();
         net.shutdownNow();
+        poll.shutdownNow();
     }
 
     String defaultChapterName() {
@@ -631,7 +1410,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
-        if (res != RESULT_OK || data == null) return;
+        if (res != RESULT_OK || data == null) { autoSendAfterPick = false; return; }
         List<Uri> uris = new ArrayList<>();
         ClipData clip = data.getClipData();
         if (clip != null) {
@@ -655,7 +1434,7 @@ public class MainActivity extends Activity {
         }
         if (!uris.isEmpty()) {
             intent.setAction(Intent.ACTION_MAIN); // 화면 회전 등으로 두 번 추가되지 않게
-            if (tabs[0] != null) showTab(1);
+            if (inApp) showTab(1); else currentTab = 1;
             addUris(uris);
         }
     }
@@ -688,6 +1467,12 @@ public class MainActivity extends Activity {
         }
         applySort();
         if (added > 0) Toast.makeText(this, added + "장을 추가했어요", Toast.LENGTH_SHORT).show();
+        if (autoSendAfterPick && added > 0) {
+            autoSendAfterPick = false;
+            sortByName = true;
+            applySort();
+            send();
+        }
     }
 
     void loadThumb(Item it) {
@@ -752,69 +1537,13 @@ public class MainActivity extends Activity {
         adapter.notifyDataSetChanged();
     }
 
-    // ------------------------------------------------------------------ 연결
-
-    final Runnable pingLoop = new Runnable() {
-        @Override
-        public void run() {
-            if (!resumed) return;
-            if (!sending) net.execute(() -> {
-                boolean ok = false;
-                try {
-                    HttpURLConnection c = (HttpURLConnection) new URL(SERVER + "/ping").openConnection();
-                    c.setConnectTimeout(1200);
-                    c.setReadTimeout(1500);
-                    ok = c.getResponseCode() == 200 && readAll(c.getInputStream()).contains("carrot-droiddeck-inbox");
-                    c.disconnect();
-                } catch (Exception ignored) {
-                }
-                boolean fin = ok;
-                main.post(() -> setConnected(fin));
-            });
-            main.postDelayed(this, 3000);
-        }
-    };
-
-    void setConnected(boolean ok) {
-        boolean changed = ok != connected;
-        connected = ok;
-        status.setText(ok ? "● 당근 켜짐" : "● 당근 꺼짐");
-        status.setTextColor(ok ? OK : ERR);
-        updateHome();
-        if (changed && ok && currentTab == 2) loadConfig();
-    }
-
-    static String readAll(InputStream in) throws java.io.IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        byte[] buf = new byte[8192];
-        int n;
-        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-        in.close();
-        return out.toString("UTF-8");
-    }
-
-    void openDroidDeck() {
-        Intent launch = getPackageManager().getLaunchIntentForPackage(DROIDDECK_PACKAGE);
-        if (launch == null) {
-            Toast.makeText(this, "DroidDeck 앱을 찾지 못했어요. 설치 페이지를 엽니다.", Toast.LENGTH_LONG).show();
-            try {
-                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=" + DROIDDECK_PACKAGE)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            } catch (Exception e) {
-                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=" + DROIDDECK_PACKAGE)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            }
-            return;
-        }
-        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        startActivity(launch);
-    }
-
     // ------------------------------------------------------------------ 보내기
 
     void send() {
         if (sending || items.isEmpty()) return;
         if (!connected) {
             resultText.setBackground(round(0xFF2A1C1C, 12, 0xFF5A2F2F));
-            resultText.setText("DroidDeck이 꺼져 있어요.\n\n1) 'DroidDeck 열기'를 누르고\n2) 터미널에서  bash ~/carrot.sh  로 당근을 실행한 뒤\n3) 다시 '당근으로 보내기'를 누르세요.\n\n(당근 없이 받기만: bash ~/carrot.sh inbox)");
+            resultText.setText("DroidDeck에 연결되지 않았어요.\n\n상단의 '연결 안 됨'을 눌러 다시 연결한 뒤\n'당근으로 보내기'를 누르세요. (고른 페이지는 그대로 있어요)");
             resultText.setVisibility(View.VISIBLE);
             return;
         }
@@ -911,7 +1640,7 @@ public class MainActivity extends Activity {
         if (ok > 0) {
             sb.append("✔ ").append(ok).append("장을 보냈어요.\n\n");
             sb.append("DroidDeck 폴더: ").append(folder == null ? "C:\\CarrotInbox" : folder).append("\n\n");
-            sb.append("당근망가번역기에서\n  '새 원본 추가' → 위 폴더를 고르면\n  페이지 순서(001, 002 …)대로 들어갑니다.");
+            sb.append("당근 화면 보기 → '새 원본 추가' → 위 폴더를 고르면\n페이지 순서(001, 002 …)대로 들어가요.");
         }
         if (fail > 0) {
             if (sb.length() > 0) sb.append("\n\n");

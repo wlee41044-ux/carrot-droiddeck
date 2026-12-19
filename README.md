@@ -101,9 +101,9 @@ bash ~/carrot.sh
 
 ---
 
-## 폰 앱: 당근 for DroidDeck
+## 폰 앱: 당근만화번역기
 
-폰에 설치하는 앱 하나로 **설치 → 실행 → 원고 넣기 → 화면 설정**을 합니다.
+폰에 설치하는 앱 하나로 **당근 켜기 → 원고 넣기 → 설정**을 합니다. 화면은 당근망가번역기와 같은 색·같은 메뉴를 폰 크기로 옮긴 것입니다.
 
 ### 앱 설치 (한 번만)
 1. 폰의 크롬(또는 삼성 인터넷)에서 이 주소를 엽니다:
@@ -111,35 +111,52 @@ bash ~/carrot.sh
 2. 다운로드 알림을 눌러 설치합니다.
    - "출처를 알 수 없는 앱" 경고 → **설정 → 이 출처 허용** 켜고 다시 **설치**
    - Play 프로텍트 경고 → **세부정보 → 무시하고 설치** (Play 스토어 앱이 아니라서 나오는 경고)
-3. 앱 목록에 **당근 for DroidDeck**(주황 당근 아이콘)이 생깁니다. (예전 '당근 보내기'는 이 앱으로 업데이트됩니다)
+3. 앱 목록에 **당근만화번역기**(주황 당근 아이콘)가 생깁니다. (예전 '당근 for DroidDeck'·'당근 보내기'는 이 앱으로 업데이트됩니다)
 
-### 홈 탭
-- **처음 한 번: 당근 설치** → **설치 명령 복사 + DroidDeck 열기**
-  → DroidDeck 터미널(Konsole)을 열고 화면을 길게 눌러(또는 `Ctrl+Shift+V`) 붙여넣기 → Enter → 당근 창이 뜰 때까지 기다리기.
+### 앱을 켜면: 당근부터 실행 → 실행 확인 → 화면 표시
+앱을 열면 먼저 **시작 화면**이 나오고 아래 3개를 차례로 확인합니다.
+
+| 표시 | 하는 일 |
+| --- | --- |
+| ✔ DroidDeck 앱 | DroidDeck이 설치돼 있는지 |
+| ✔ 당근 도우미 연결 | DroidDeck 안의 도우미가 응답하는지. 응답이 없으면 **DroidDeck을 자동으로 열어 줍니다** → 바탕화면이 뜨면 이 앱으로 돌아오세요 |
+| ✔ 당근망가번역기 실행 | 도우미에게 당근을 켜 달라고 하고, **당근 창이 실제로 뜰 때까지** 기다립니다 (준비 중 → 창 여는 중 → 켜짐) |
+
+3개가 모두 ✔ 가 되면 본 화면(홈)이 열립니다. 기다리기 싫으면 아래의 **기다리지 않고 들어가기**.
+
+- **처음 한 번**(아직 설치 전)은 시작 화면의 **처음 설치: 명령 복사 + DroidDeck 열기** → DroidDeck 터미널(Konsole)에 붙여넣고 Enter.
   안드로이드는 다른 앱(DroidDeck) 안에서 명령을 대신 실행하지 못하게 막기 때문에, 이 붙여넣기 한 번은 직접 해야 합니다.
-- **당근 열기**: 설치 후에는 이 버튼만 누르면 됩니다. DroidDeck이 켜지면서 당근이 **자동 실행**됩니다.
-  (DroidDeck이 이미 켜져 있었다면 바탕화면의 당근 아이콘을 누르세요.)
-- **문제가 생기면**: '다시 시작 명령', 'Claude 로그인 명령'을 복사해 터미널에 붙여넣습니다.
+  그 뒤로는 DroidDeck이 켜질 때 **도우미**가 자동으로 켜져서, 앱만 열면 당근이 켜집니다.
+- 예전 버전 carrot.sh 를 쓰고 있었다면 **업데이트가 필요해요** 화면이 나옵니다. 버튼을 눌러 같은 방법으로 한 번 붙여넣으면 됩니다.
 
-### 원고 보내기 탭
-DroidDeck은 폰의 `/sdcard/Download` 같은 폴더를 읽지 못하는 경우가 많아서, 원고 사진은 이 탭으로 넣습니다.
-1. 오른쪽 위가 **● 당근 켜짐**(초록)인지 확인합니다.
-2. **화 이름**을 적고(예: `원피스 1화`) → **갤러리에서 고르기** / **내 파일에서 고르기**로 사진을 고릅니다.
-   - 갤러리 앱에서 여러 장 고른 뒤 **공유 → DroidDeck 당근으로 보내기**도 됩니다.
-   - 미리보기 왼쪽 위 숫자가 페이지 순서입니다. 기본은 **파일 이름순**(page2 < page10), 버튼으로 **고른 순서**로 바꿀 수 있고, 길게 누르면 뺍니다.
-3. **당근으로 보내기** → 한 장씩 ✓ 표시가 붙습니다.
-4. 당근에서 **새 원본 추가**를 누르면 파일 창이 처음부터 `C:\CarrotInbox` 에서 열립니다. 방금 보낸 화 이름 폴더를 고르면 끝.
+### 홈 (당근 첫 화면과 같은 구성)
+- **망가 번역을 시작해요** 아래에 **＋ 새 원본 추가 / 여러 화 추가 / 작업 가져오기 / 설정 열기**
+- **새 원본 추가** → 화 이름 확인 → **갤러리** 또는 **내 파일**이 열림 → 사진을 고르면 **바로 당근으로 들어갑니다**
+  (DroidDeck의 `C:\CarrotInbox\<화 이름>\001.jpg, 002.jpg …`). 원고 탭에서 한 장씩 ✓ 가 붙는 것을 볼 수 있습니다.
+- 당근 화면에서 **새 원본 추가**를 누르면 파일 창이 처음부터 `C:\CarrotInbox` 에서 열립니다 → 방금 보낸 화 이름 폴더를 고르면 끝.
+- 상단의 **● 당근 켜짐/꺼짐** 을 누르면: 켜져 있으면 당근 화면(DroidDeck)으로, 꺼져 있으면 다시 켜기.
 
-> 당근의 '새 원본 추가' 버튼이 폰의 갤러리를 직접 열게 하려면 당근 프로그램 자체를 고쳐야 해서(나중 2단계), 지금은 사진 고르기를 이 앱에서 합니다.
-> 이 앱은 사진을 **폰 밖으로 보내지 않습니다.** 같은 폰 안의 127.0.0.1(DroidDeck)로만 보냅니다.
-> 당근 없이 사진만 받아 두려면 터미널에서 `bash ~/carrot.sh inbox`.
+### 원고 탭
+- 갤러리 앱에서 여러 장 고른 뒤 **공유 → DroidDeck 당근으로 보내기**도 됩니다.
+- 미리보기 왼쪽 위 숫자가 페이지 순서입니다. 기본은 **파일 이름순**(page2 < page10), 버튼으로 **고른 순서**로 바꿀 수 있고, 길게 누르면 뺍니다.
+- 이 앱은 사진을 **폰 밖으로 보내지 않습니다.** 같은 폰 안의 127.0.0.1(DroidDeck)로만 보냅니다.
 
-### 화면 설정 탭 (모바일처럼 크게)
-- **글자·버튼 크기**: 보통 / 1.25배 / 1.5배(기본) / 1.75배 / 2배. 크게 할수록 누르기 쉽고, 당근에 원래 있는 **좁은 화면용 배치**가 켜집니다.
-- **당근 창 모양**: 꽉 차게(기본, 작업 표시줄 보임) / 전체 화면 / 보통 창
-- **DroidDeck 켤 때 당근 자동 실행**: 켜기(기본) / 끄기
-- 당근이 켜져 있을 때 **저장** → 당근을 껐다 켜면 적용됩니다.
-- 터미널에서도 바꿀 수 있습니다: `bash ~/carrot.sh mobile 1.75 fullscreen`, `bash ~/carrot.sh mobile off`, `bash ~/carrot.sh autostart off`
+### 설정 탭 (당근 설정 화면과 같은 메뉴)
+| 메뉴 | 앱에서 바꿀 수 있는 것 |
+| --- | --- |
+| 일반 | 앱 언어, 시작할 때 업데이트 확인 |
+| 번역 | 번역 엔진(Gemma 로컬 / Codex / Claude Code / API), 원문 언어(자동 …), 번역 언어 |
+| OCR | 텍스트 영역 검출 방식(HayaiOCR / HunyuanOCR 1.5 / PaddleOCR(레거시)), OCR 장치(CPU/GPU) |
+| 이미지 · 원문 제거 | 인페인팅 모델(AOT 최소 / LaMa 절약 / Qwen Image 2.1 / Flux 풀로드) |
+| 하드웨어 | 감지된 GPU 정보, 그래픽 GPU |
+| DroidDeck 화면 | 당근 창 배율(기본 **보통 1배**), 창 모양(꽉 차게/전체 화면/보통 창), DroidDeck 켤 때 자동 실행 |
+| 기본 서식 · 단축키 · 인터넷 조사 | 안내만 (미리보기가 필요하거나 키를 암호화해 저장하는 항목이라 당근 화면에서 바꿉니다) |
+
+- 고르면 **바로 당근 설정 파일에 저장**됩니다. 당근이 켜져 있으면 당근이 덮어쓰지 않도록 **적용 대기**로 두고,
+  **지금 당근 다시 켜서 적용** 버튼(또는 다음 실행 때) 적용됩니다. 작업 중이면 당근에서 먼저 저장하세요.
+- **로그인(Claude Code·Codex)과 API 키·Tavily 키 입력은 당근 화면에서** 해야 합니다. (키는 Windows 암호화로 저장돼서 앱이 대신 넣을 수 없습니다)
+- 폰 추천값: 번역 **Claude Code**, OCR **HayaiOCR + CPU**, 원문 제거 **AOT 최소**.
+- 터미널에서도: `bash ~/carrot.sh mobile 1 maximized`, `bash ~/carrot.sh mobile off`, `bash ~/carrot.sh autostart off`
 
 ## 추가 명령어
 
@@ -151,10 +168,11 @@ DroidDeck은 폰의 `/sdcard/Download` 같은 폴더를 읽지 못하는 경우�
 | `bash ~/carrot.sh debug` | 아주 자세한 로그를 남기며 실행 (문제 신고용) |
 | `bash ~/carrot.sh login` | 앱에서 로그인 창이 안 뜰 때: 터미널에서 Claude 로그인 주소 받기 |
 | `bash ~/carrot.sh shortcut` | 바탕화면·앱 메뉴에 '당근망가번역기' 아이콘 만들기 |
-| `bash ~/carrot.sh inbox` | '당근 보내기' 앱의 사진 받기만 켜기 (당근 실행 없이) |
+| `bash ~/carrot.sh helper` | 폰 앱 도우미만 켜기 (보통은 DroidDeck이 켜질 때 자동) |
+| `bash ~/carrot.sh inbox` | 폰 앱 도우미를 이 터미널에서 켜기 (로그 보기용, Ctrl+C로 끔) |
 | `bash ~/carrot.sh stop` | 남아 있거나 멈춘 당근·Wine 프로그램 모두 끄기 (실행이 안 넘어갈 때) |
-| `bash ~/carrot.sh mobile 1.5 maximized` | 화면 배율(1~3)·창 모양(maximized/fullscreen/normal). `mobile off` 로 끄기 |
-| `bash ~/carrot.sh autostart on\|off` | DroidDeck을 켜면 당근 자동 실행 켜기/끄기 |
+| `bash ~/carrot.sh mobile 1 maximized` | 화면 배율(1~3)·창 모양(maximized/fullscreen/normal). `mobile off` 로 끄기 |
+| `bash ~/carrot.sh autostart on\|off` | DroidDeck을 켜면 당근 자동 실행 켜기/끄기 (꺼도 폰 앱으로 켤 수 있음) |
 | `bash ~/carrot.sh url` | Claude 로그인 주소 다시 보기 |
 | `bash ~/carrot.sh log` | 마지막 실행 로그 끝부분 보기 |
 | `bash ~/carrot.sh download` | 설치 파일만 받기 (아래 방법 B용) |
@@ -273,15 +291,22 @@ rm -rf ~/carrot ~/carrot.sh
   그때는 번역 엔진을 **API**(Anthropic Console API 키)로 쓰는 방법이 있습니다.
 - 메모리를 많이 씁니다. 다른 앱을 닫고 사용하세요.
 
-### '당근 for DroidDeck' 앱 구조
+### '당근만화번역기' 앱 구조
 - `android/`: 의존성 없는 Java 앱(AndroidX·Gradle 없음). `android/build-apk.sh` 로 Android SDK 기본 도구(aapt2·javac·d8·apksigner)만으로 빌드합니다.
 - 사진 선택: Android 13+ 사진 선택기(권한 불필요), 그 이하는 `GET_CONTENT`, 파일은 `OPEN_DOCUMENT`(이미지·zip·cbz·pdf). 공유 메뉴(`SEND`/`SEND_MULTIPLE`) 지원.
 - 전송: `http://127.0.0.1:38517/upload` 로 한 장씩. 평문 HTTP는 네트워크 보안 설정으로 127.0.0.1/localhost 에만 허용.
 - 화면 설정: 같은 수신기의 `GET/POST /config` 로 `~/carrot/config`(SCALE·WINDOW·AUTOSTART)를 읽고 씁니다.
   carrot.sh 는 실행 시 `--force-device-scale-factor` 를 붙이고, `wmctrl` 로 당근 창을 최대화/전체 화면으로 맞춥니다.
-  자동 실행은 `~/.config/autostart/` 항목(`carrot.sh autorun`)이며, 설정이 꺼져 있으면 바로 종료합니다.
+  자동 실행은 `~/.config/autostart/` 항목(`carrot.sh autorun`)입니다. 항상 도우미를 켜고, AUTOSTART=on 일 때만 당근도 켭니다.
+- 시작 화면: 도우미 `GET /ping` 의 `carrot` 값(`off`/`preparing`/`starting`/`running`)으로 판단합니다.
+  도우미는 `/proc` 에서 `CarrotMangaTranslator.exe`·`carrot.sh` 프로세스를 찾고, `wmctrl -lx` 로 당근 창이 떴는지 봅니다(없으면 40초 생존으로 판단).
+  꺼져 있으면 `POST /launch` → 도우미가 `konsole -e bash ~/carrot.sh` 로 실행(설치 전이면 설치부터).
+- 당근 설정: `GET/POST /settings`. 당근은 설정을 `settings.json`(공개) + `settings.secrets.json`(암호화) 짝으로
+  `.settings-pairs/<generation>/` 에 두고 `settings.commit.json` 에 SHA-256을 적어 검증합니다.
+  도우미는 공개 설정의 허용된 항목만 바꾸고(비밀 보관함·`secretGeneration` 은 그대로) 해시를 다시 계산해 포인터와 사본을 고칩니다. 처음 바꿀 때 원본을 `settings.json.droiddeck-backup` 으로 남깁니다.
+  당근 실행 중에는 `~/carrot/pending-settings.json` 에 모아 두었다가, `POST /restart`(당근 끄기 → 적용 → 켜기) 또는 다음 실행 직전에 적용합니다.
 - 파일 창 시작 폴더: 실행 직전에 당근 데이터 폴더의 `recent-dialog-paths.json` 에서 가져오기 항목들을 `C:\\CarrotInbox` 로 맞춥니다.
-- 수신: `inbox/inbox_server.py`(파이썬 표준 라이브러리만). `carrot.sh` 가 당근을 실행할 때 내려받아 127.0.0.1 에만 열고, 당근이 꺼지면 같이 끕니다.
+- 도우미: `inbox/inbox_server.py`(파이썬 표준 라이브러리만). `carrot.sh` 가 내려받아 127.0.0.1 에만 열고, 당근을 닫아도 계속 켜 둡니다(그래야 앱에서 다시 켤 수 있음).
   화 이름의 위험 문자·경로 탈출(`../`)을 막고, 허용 확장자만 받으며 한 장당 80MB까지 받습니다.
 - 서명 키(`android/carrot-send.keystore`, 비밀번호 `carrotsend`)는 **공개된 키**입니다. 개인 사이드로딩용이며, 같은 키라 업데이트 시 덮어쓰기 설치가 됩니다.
 

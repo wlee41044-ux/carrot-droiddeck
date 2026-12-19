@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""DroidDeck 쪽 '당근 받은편지함' 수신기.
+"""DroidDeck 쪽 '당근 도우미' (받은편지함 + 당근 켜기 + 설정).
 
 '당근 보내기' 안드로이드 앱이 같은 폰 안(127.0.0.1)에서 사진을 보내면
 가상 Windows의 C:\\CarrotInbox\\<화 이름>\\ 폴더에 페이지 순서대로 저장합니다.
@@ -8,18 +8,27 @@
 외부 접속을 막기 위해 127.0.0.1 에만 열립니다. 표준 라이브러리만 사용합니다.
 사용법: python3 inbox_server.py <받은편지함 폴더> [포트]
 """
+import hashlib
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
+import threading
 import time
 import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-VERSION = 2
-INBOX = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else "./CarrotInbox")
-PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 38517
+VERSION = 3
+ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
+INBOX = os.path.abspath(ARGS[0] if ARGS else "./CarrotInbox")
+PORT = int(ARGS[1]) if len(ARGS) > 1 else 38517
+SCRIPT = os.environ.get("CARROT_SCRIPT", "")      # carrot.sh 위치 (당근 켜기용)
+DATA = os.environ.get("CARROT_DATA", "")          # 당근 데이터 폴더 (settings.json 있는 곳, 리눅스 경로)
+APP_EXE = os.environ.get("CARROT_APP_EXE", "")    # 설치 확인용 (리눅스 경로)
+PENDING = os.environ.get("CARROT_PENDING", "")    # 당근이 켜져 있을 때 미뤄 둔 설정 변경
 INBOX_WIN = os.environ.get("CARROT_INBOX_WIN", "C:\\CarrotInbox")
 CONFIG = os.environ.get("CARROT_CONFIG", "")   # carrot.sh 설정 파일 (~/carrot/config)
 MAX_BYTES = 80 * 1024 * 1024
@@ -36,7 +45,7 @@ def clean_name(text, fallback):
 
 
 def read_config():
-    conf = {"SCALE": "1.5", "WINDOW": "maximized", "AUTOSTART": "on"}
+    conf = {"SCALE": "1", "WINDOW": "maximized", "AUTOSTART": "on"}
     if CONFIG and os.path.isfile(CONFIG):
         for line in open(CONFIG, encoding="utf-8"):
             if "=" in line:
@@ -71,6 +80,277 @@ def batch_dir(batch):
     return name, path
 
 
+# ---------------------------------------------------------------- 당근 실행 상태
+EXE_MARK = "carrotmangatranslator.exe"
+_state_lock = threading.Lock()
+_last_launch = [0.0]
+_exe_seen_since = [0.0]
+_win_cache = [0.0, False]
+SCRIPT_SKIP_MODES = {"stop", "inbox", "helper", "log", "url", "mobile", "autostart", "shortcut", "doctor", "download"}
+
+
+def scan_processes():
+    """(당근 exe 실행 중?, carrot.sh 가 실행/설치 중?)"""
+    exe = script = False
+    me = os.getpid()
+    try:
+        pids = [p for p in os.listdir("/proc") if p.isdigit()]
+    except OSError:
+        pids = []
+    for pid in pids:
+        if int(pid) == me:
+            continue
+        try:
+            with open("/proc/%s/cmdline" % pid, "rb") as f:
+                parts = [x.decode("utf-8", "replace") for x in f.read().split(b"\0") if x]
+        except OSError:
+            continue
+        if not parts:
+            continue
+        line = " ".join(parts).lower()
+        if EXE_MARK in line:
+            exe = True
+        for i, a in enumerate(parts):
+            if a.endswith("carrot.sh") and os.path.basename(parts[0]) in ("bash", "sh"):
+                mode = parts[i + 1] if i + 1 < len(parts) else "run"
+                if mode not in SCRIPT_SKIP_MODES:
+                    script = True
+    return exe, script
+
+
+def window_visible():
+    """당근 창이 화면에 떴는지 (wmctrl 있을 때만 확인 가능, 없으면 None)"""
+    now = time.time()
+    if now - _win_cache[0] < 2:
+        return _win_cache[1]
+    if not shutil.which("wmctrl"):
+        result = None
+    else:
+        try:
+            out = subprocess.run(["wmctrl", "-lx"], capture_output=True, text=True, timeout=4).stdout
+            result = any("carrotmangatranslator" in line.lower() for line in out.splitlines())
+        except Exception:
+            result = None
+    _win_cache[0], _win_cache[1] = now, result
+    return result
+
+
+def carrot_state():
+    exe, script = scan_processes()
+    now = time.time()
+    if exe:
+        if not _exe_seen_since[0]:
+            _exe_seen_since[0] = now
+        win = window_visible()
+        # 창 확인이 안 되면(wmctrl 없음) 프로그램이 40초 이상 살아 있으면 켜진 것으로 봄
+        if win or (win is None and now - _exe_seen_since[0] > 40):
+            return "running"
+        return "starting"
+    _exe_seen_since[0] = 0.0
+    if script or now - _last_launch[0] < 20:
+        return "preparing"
+    return "off"
+
+
+def installed():
+    return bool(APP_EXE) and os.path.isfile(APP_EXE)
+
+
+def launch_carrot():
+    """carrot.sh 를 새로 실행 (설치가 안 돼 있으면 설치부터). 화면이 있으면 터미널 창으로 보여 줌."""
+    with _state_lock:
+        state = carrot_state()
+        if state != "off":
+            return False, state
+        if not SCRIPT or not os.path.isfile(SCRIPT):
+            return False, "no-script"
+        env = dict(os.environ)
+        env.pop("PYTHONSAFEPATH", None)
+        if (env.get("DISPLAY") or env.get("WAYLAND_DISPLAY")) and shutil.which("konsole"):
+            cmd = ["konsole", "-p", "tabtitle=당근망가번역기", "-e", "bash", SCRIPT]
+        else:
+            cmd = ["bash", SCRIPT]
+        subprocess.Popen(cmd, env=env, cwd=os.path.expanduser("~"), stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        _last_launch[0] = time.time()
+        return True, "preparing"
+
+
+def stop_carrot():
+    if SCRIPT and os.path.isfile(SCRIPT):
+        try:
+            subprocess.run(["bash", SCRIPT, "stop"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=60)
+        except Exception:
+            pass
+    for _ in range(20):
+        if not scan_processes()[0]:
+            return True
+        time.sleep(1)
+    return False
+
+
+# ---------------------------------------------------------------- 당근 설정 (settings.json)
+# 당근은 settings.json 을 '공개 설정 + 암호화 보관함' 짝으로, 해시를 적은 settings.commit.json 과 함께 저장합니다.
+# 여기서는 공개 설정의 아래 항목만 바꾸고 해시를 다시 계산합니다. (API 키 등 비밀 값은 건드리지 않음)
+LANG_RE = re.compile(r"^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?$")
+SETTING_RULES = {
+    "ui.locale": ("choice", ["ko", "ja", "en", "zh-Hans", "zh-Hant"]),
+    "ui.checkUpdatesOnStartup": ("bool", None),
+    "modelProvider": ("choice", ["gemma", "openai-codex", "claude-code", "openai-api"]),
+    "translation.sourceLanguage": ("lang", True),
+    "translation.targetLanguage": ("lang", False),
+    "ocr.pipeline": ("choice", ["hayai", "hunyuan", "paddle-legacy"]),
+    "ocr.device": ("choice", ["cpu", "gpu"]),
+    "ocr.qualityMode": ("choice", ["economy", "full"]),
+    "inpainting.model": ("choice", ["qwen-image-2.1", "flux-klein", "aot-inpainting", "lama-manga"]),
+    "hardware.graphicsGpuPreference": ("choice", ["auto", "high-performance"]),
+}
+DEFAULTS = {
+    "ui.locale": "ko", "ui.checkUpdatesOnStartup": True, "modelProvider": "gemma",
+    "translation.sourceLanguage": "auto", "translation.targetLanguage": "ko",
+    "ocr.pipeline": "hayai", "ocr.device": "cpu", "ocr.qualityMode": "economy",
+    "inpainting.model": "qwen-image-2.1", "hardware.graphicsGpuPreference": "auto",
+}
+
+
+def check_setting(key, value):
+    rule = SETTING_RULES.get(key)
+    if not rule:
+        return False
+    kind, arg = rule
+    if kind == "choice":
+        return value in arg
+    if kind == "bool":
+        return isinstance(value, bool)
+    if kind == "lang":
+        return isinstance(value, str) and (bool(LANG_RE.match(value)) or (arg and value == "auto"))
+    return False
+
+
+def sha256_text(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def dump_json(obj):
+    # 당근(JSON.stringify(x, null, 2) + "\n")과 같은 모양
+    return json.dumps(obj, ensure_ascii=False, indent=2) + "\n"
+
+
+def write_text(path, text):
+    tmp = "%s.droiddeck-%d.tmp" % (path, os.getpid())
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def settings_files():
+    """(공개 설정 파일 경로, 커밋 포인터 경로 또는 None, 포인터 dict 또는 None)"""
+    if not DATA:
+        return None, None, None
+    commit = os.path.join(DATA, "settings.commit.json")
+    if os.path.isfile(commit):
+        pointer = json.load(open(commit, encoding="utf-8"))
+        gen = str(pointer.get("generation", ""))
+        if not re.fullmatch(r"[0-9a-fA-F-]{36}", gen):
+            raise ValueError("settings.commit.json 의 generation 값이 이상합니다.")
+        return os.path.join(DATA, ".settings-pairs", gen, "settings.json"), commit, pointer
+    plain = os.path.join(DATA, "settings.json")
+    return (plain if os.path.isfile(plain) else None), None, None
+
+
+def read_settings():
+    path, commit, pointer = settings_files()
+    if not path:
+        return None
+    text = open(path, encoding="utf-8").read()
+    if pointer and sha256_text(text) != str(pointer.get("publicSha256", "")).lower():
+        raise ValueError("당근 설정 파일의 해시가 맞지 않습니다. (당근에서 설정을 한 번 저장하면 해결됩니다)")
+    return json.loads(text)
+
+
+def get_path(obj, key):
+    cur = obj
+    for part in key.split("."):
+        if not isinstance(cur, dict) or part not in cur:
+            return None
+        cur = cur[part]
+    return cur
+
+
+def set_path(obj, key, value):
+    parts = key.split(".")
+    cur = obj
+    for part in parts[:-1]:
+        if not isinstance(cur.get(part), dict):
+            cur[part] = {}
+        cur = cur[part]
+    cur[parts[-1]] = value
+
+
+def read_pending():
+    if PENDING and os.path.isfile(PENDING):
+        try:
+            data = json.load(open(PENDING, encoding="utf-8"))
+            return {k: v for k, v in data.items() if check_setting(k, v)} if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+    return {}
+
+
+def write_pending(changes):
+    if not PENDING:
+        raise ValueError("대기 파일 위치가 없습니다.")
+    if changes:
+        write_text(PENDING, dump_json(changes))
+    elif os.path.isfile(PENDING):
+        os.remove(PENDING)
+
+
+def apply_pending():
+    """미뤄 둔 설정을 당근 설정 파일에 적용. 당근이 꺼져 있을 때만 호출해야 함. 반환: 적용한 개수"""
+    changes = read_pending()
+    if not changes:
+        return 0
+    path, commit, pointer = settings_files()
+    if not path:
+        return 0          # 당근을 아직 한 번도 안 켰음 → 다음에
+    obj = read_settings()
+    for k, v in changes.items():
+        set_path(obj, k, v)
+    text = dump_json(obj)
+    if pointer is not None:
+        backup = path + ".droiddeck-backup"
+        if not os.path.exists(backup):
+            shutil.copyfile(path, backup)
+        write_text(path, text)
+        pointer["publicSha256"] = sha256_text(text)
+        write_text(commit, dump_json(pointer))
+    write_text(os.path.join(DATA, "settings.json"), text)   # 호환용 사본
+    write_pending({})
+    return len(changes)
+
+
+def settings_json():
+    try:
+        obj = read_settings()
+        error = None
+    except Exception as e:
+        obj, error = None, str(e)
+    pending = read_pending()
+    values = {}
+    for key in SETTING_RULES:
+        v = get_path(obj, key) if obj else None
+        values[key] = v if v is not None else DEFAULTS.get(key)
+    values.update(pending)
+    hw = (obj or {}).get("runtimeHardware") or {}
+    return {"ok": True, "values": values, "pending": sorted(pending), "found": obj is not None,
+            "error": error, "carrot": carrot_state(),
+            "hardware": {k: hw.get(k) for k in ("gpuVendor", "gpuName", "gpuMemoryMb", "unifiedMemoryMb")}}
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "CarrotInbox/%d" % VERSION
 
@@ -88,7 +368,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlparse(self.path)
         if url.path == "/ping":
-            return self.send_json(200, {"ok": True, "app": "carrot-droiddeck-inbox", "version": VERSION, "inbox": INBOX_WIN})
+            return self.send_json(200, {"ok": True, "app": "carrot-droiddeck-inbox", "version": VERSION, "inbox": INBOX_WIN,
+                                        "carrot": carrot_state(), "installed": installed(),
+                                        "canLaunch": bool(SCRIPT) and os.path.isfile(SCRIPT)})
+        if url.path == "/settings":
+            return self.send_json(200, settings_json())
         if url.path == "/config":
             if not CONFIG:
                 return self.send_json(503, {"ok": False, "error": "설정 파일 위치가 없습니다."})
@@ -126,10 +410,67 @@ class Handler(BaseHTTPRequestHandler):
         self.log_message("설정 변경 %s", updates)
         self.send_json(200, config_json(conf))
 
+    def read_body_json(self, limit=64 * 1024):
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = 0
+        if length <= 0 or length > limit:
+            raise ValueError("body")
+        data = json.loads(self.rfile.read(length).decode("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("body")
+        return data
+
+    def post_settings(self):
+        try:
+            changes = self.read_body_json()
+        except Exception:
+            return self.send_json(400, {"ok": False, "error": "잘못된 요청"})
+        bad = [k for k, v in changes.items() if not check_setting(k, v)]
+        if bad:
+            return self.send_json(400, {"ok": False, "error": "바꿀 수 없는 값: " + ", ".join(bad)})
+        pending = read_pending()
+        pending.update(changes)
+        write_pending(pending)
+        applied = 0
+        note = "당근을 다시 켜면 적용됩니다."
+        if carrot_state() == "off":
+            try:
+                applied = apply_pending()
+                note = "적용했습니다." if applied else "당근을 처음 켤 때 적용됩니다."
+            except Exception as e:
+                note = "지금은 적용하지 못했습니다(%s). 당근을 켤 때 다시 시도합니다." % e
+        self.log_message("당근 설정 변경 %s (바로 적용 %d)", changes, applied)
+        res = settings_json()
+        res["note"] = note
+        return self.send_json(200, res)
+
     def do_POST(self):
         url = urlparse(self.path)
         if url.path == "/config":
             return self.post_config(parse_qs(url.query))
+        if url.path == "/settings":
+            return self.post_settings()
+        if url.path == "/launch":
+            started, state = launch_carrot()
+            if state == "no-script":
+                return self.send_json(503, {"ok": False, "error": "carrot.sh 를 찾지 못했습니다. 설치 명령을 다시 실행하세요."})
+            self.log_message("당근 켜기 요청 → %s", "실행" if started else state)
+            return self.send_json(200, {"ok": True, "started": started, "carrot": state, "installed": installed()})
+        if url.path == "/restart":
+            def work():
+                stop_carrot()
+                try:
+                    apply_pending()
+                except Exception as e:
+                    self.log_message("설정 적용 실패: %s", e)
+                _last_launch[0] = 0.0
+                launch_carrot()
+            _last_launch[0] = time.time()   # 다시 켜는 동안 '준비 중'으로 보이게
+            threading.Thread(target=work, daemon=True).start()
+            self.log_message("당근 다시 켜기 요청")
+            return self.send_json(200, {"ok": True, "carrot": "preparing"})
         if url.path != "/upload":
             return self.send_json(404, {"ok": False, "error": "not found"})
         q = parse_qs(url.query)
@@ -180,6 +521,15 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    if "--apply-pending" in sys.argv:
+        # carrot.sh 가 당근을 켜기 직전에 호출: 미뤄 둔 설정 적용
+        try:
+            n = apply_pending()
+            print("당근 설정 %d개 적용" % n if n else "적용할 설정 없음")
+        except Exception as e:
+            print("설정 적용 실패: %s" % e)
+            sys.exit(1)
+        return
     os.makedirs(INBOX, exist_ok=True)
     httpd = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     sys.stderr.write("[inbox] 받은편지함 수신기 시작: 127.0.0.1:%d → %s (%s)\n" % (PORT, INBOX_WIN, INBOX))
