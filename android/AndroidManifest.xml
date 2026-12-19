@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.github.carrotdroiddeck.send"
-    android:versionCode="14"
-    android:versionName="3.11">
+    android:versionCode="15"
+    android:versionName="3.12">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />
@@ -14,6 +14,13 @@
     <!-- DroidDeck 실행 버튼용 (Android 11+ 패키지 공개 범위) -->
     <queries>
         <package android:name="com.droiddeck.launcher" />
+        <!-- 원고 고르기: 진짜 갤러리 앱 -->
+        <package android:name="com.sec.android.gallery3d" />
+        <package android:name="com.google.android.apps.photos" />
+        <package android:name="com.miui.gallery" />
+        <package android:name="com.coloros.gallery3d" />
+        <package android:name="com.oneplus.gallery" />
+        <package android:name="com.android.gallery3d" />
     </queries>
 
     <application

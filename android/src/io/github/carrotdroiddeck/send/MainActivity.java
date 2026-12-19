@@ -2604,7 +2604,29 @@ public class MainActivity extends Activity {
 
     // ------------------------------------------------------------------ 고르기
 
+    /** 폰에 깔린 진짜 갤러리 앱(삼성 갤러리 등)으로 고르기. 없으면 안드로이드 사진 선택기 */
+    static final String[] GALLERY_APPS = {
+            "com.sec.android.gallery3d",          // 삼성 갤러리
+            "com.google.android.apps.photos",     // Google 포토
+            "com.miui.gallery", "com.coloros.gallery3d", "com.oneplus.gallery", "com.android.gallery3d"};
+
     void pickFromGallery() {
+        for (String pkg : GALLERY_APPS) {
+            Intent[] tries = {
+                    new Intent(Intent.ACTION_GET_CONTENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE),
+                    new Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI).setType("image/*")};
+            for (Intent i : tries) {
+                i.setPackage(pkg);
+                i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                i.putExtra("multi-pick", true);                  // 삼성 갤러리 여러 장 고르기
+                if (i.resolveActivity(getPackageManager()) == null) continue;
+                try {
+                    startActivityForResult(i, REQ_GALLERY);
+                    return;
+                } catch (Exception ignored) {
+                }
+            }
+        }
         Intent i;
         if (Build.VERSION.SDK_INT >= 33) {
             i = new Intent(MediaStore.ACTION_PICK_IMAGES);
