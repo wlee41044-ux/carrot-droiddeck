@@ -151,7 +151,7 @@ inbox_env() {  # 도우미(inbox_server.py)에 넘기는 값
       CARROT_DECK_DIR="$DECK_DIR" CARROT_SESSION="${CARROT_SESSION:-desktop}" CARROT_LOGIN_FILE="$URLFILE" "$@"
 }
 HELPER_VERSION=15
-SCRIPT_VERSION=15   # carrot.sh 를 바꾸면 올림 (폰 앱 → 실행기가 이 번호로 리눅스 쪽 carrot.sh 를 바꿔 끼움)
+SCRIPT_VERSION=16   # carrot.sh 를 바꾸면 올림 (폰 앱 → 실행기가 이 번호로 리눅스 쪽 carrot.sh 를 바꿔 끼움)
 # 이 스크립트 자동 업데이트: 새 파일로 바꿔치기(mv)만 하므로 지금 실행 중인 것은 그대로, 다음 실행부터 새 버전
 self_update() {
   local tmp="$SELF_PATH.new"
@@ -255,7 +255,7 @@ kill_all_carrot() {
 # DroidDeck은 '게임 추가'로 고른 .exe를 자체 Proton으로 데스크톱 없이 실행하고, droiddeck://game/<번호> 링크로 바깥 앱에서도 켤 수 있음.
 # DroidDeck의 exe 선택 창은 폰 저장소만 보여 주므로, 앱 프로그램만 폰 저장소에 복사하고 데이터는 리눅스 안 그대로 Z: 경로로 가리킴.
 DECK_OPTIONS="--no-sandbox --disable-gpu --disable-gpu-compositing --disable-gpu-sandbox --carrot-renderer-recovery"
-DECK_LAUNCHER_VERSION=10   # deck/launcher.c 를 바꾸면 올림 (사본 다시 만듦)
+DECK_LAUNCHER_VERSION=11   # deck/launcher.c 를 바꾸면 올림 (사본 다시 만듦)
 deck_stamp() { stat -c '%s.%Y' "$APP_DIR/$APP_EXE_NAME" "$APP_DIR/resources/app.asar" 2>/dev/null | tr '\n' ' '; }
 # 실행기: 남은 데이터 락을 치우고 당근(CarrotMangaTranslator-app.exe)을 옵션과 함께 실행 (deck/launcher.c)
 get_deck_launcher() {
@@ -398,6 +398,133 @@ auto_deck() {
   [ "$(cat "$LOGDIR/deck.status" 2>/dev/null)" = running ] && [ -n "$(find "$LOGDIR/deck.status" -mmin -30 2>/dev/null)" ] && return 0
   setsid nohup bash "$SELF_PATH" deck >"$LOGDIR/deck.log" 2>&1 </dev/null &
 }
+
+# ---------------------------------------------------------------- 터미널 없이 처음 설치 (setup)
+# 폰 앱이 Download/CarrotMangaTranslator 에 실행기를 넣고, 사용자가 DroidDeck에 그걸 게임으로 추가해서 켜면
+# 실행기가 "당근이 아직 없네" → bash carrot.sh setup 을 뒤에서 돌림. 진행 상황은 폰 앱이 읽는 파일에 적음.
+SETUP_STATUS="$DECK_DIR/.carrot-setup.txt"
+setup_status() {  # 상태 퍼센트 메시지
+  mkdir -p "$DECK_DIR" 2>/dev/null
+  printf 'state=%s\npct=%s\nmsg=%s\nat=%s\n' "$1" "$2" "$3" "$(date +%s)" > "$SETUP_STATUS.tmp" 2>/dev/null \
+    && mv -f "$SETUP_STATUS.tmp" "$SETUP_STATUS" 2>/dev/null
+  say "[$1 $2%] $3"
+}
+setup_fail() { setup_status fail "${2:-0}" "$1"; rm -rf "$BASE/setup.lock"; exit 1; }
+# 설치 파일 주소 (GitHub Releases 최신)
+release_setup_url() {
+  local PATTERN='CarrotMangaTranslator-Setup-v[0-9][0-9A-Za-z.+-]*\.exe' u="" api tag
+  for api in "https://api.github.com/repos/$REPO/releases/latest" "https://api.github.com/repos/$REPO/releases?per_page=20"; do
+    u=$(curl -fsSL -m 30 -H 'Accept: application/vnd.github+json' "$api" 2>/dev/null \
+      | grep -o "\"browser_download_url\": *\"[^\"]*/$PATTERN\"" | head -n1 | sed 's/.*"\(https[^"]*\)"$/\1/')
+    [ -n "$u" ] && break
+  done
+  if [ -z "$u" ]; then
+    tag=$(curl -fsSIL -m 30 -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" 2>/dev/null | sed -n 's#.*/tag/\(v[0-9][^/]*\)$#\1#p')
+    [ -n "$tag" ] && u="https://github.com/$REPO/releases/download/$tag/CarrotMangaTranslator-Setup-$tag.exe"
+  fi
+  printf '%s' "$u"
+}
+headless_install() {
+  # 한 번에 하나만
+  if ! mkdir "$BASE/setup.lock" 2>/dev/null; then
+    local op; op=$(cat "$BASE/setup.lock/pid" 2>/dev/null)
+    if [ -n "$op" ] && kill -0 "$op" 2>/dev/null; then say "이미 설치 중 (pid $op)"; return 0; fi
+    rm -rf "$BASE/setup.lock"; mkdir "$BASE/setup.lock" 2>/dev/null || return 1
+  fi
+  echo $$ > "$BASE/setup.lock/pid"
+  trap 'rm -rf "$BASE/setup.lock"' EXIT
+  # 폰 저장소가 안 보이면 진행 상황도 폰 앱에 못 알림 → 실행기가 설정 안내를 띄움
+  [ -d "$HOME/Storage/Download" ] || { say "폰 저장소(~/Storage/Download)가 안 보입니다. DroidDeck 설정 → 저장소 → 'Linux에서 휴대폰 저장소' 켜기"; exit 1; }
+  setup_status installing 1 "설치 준비 중"
+  if [ -f "$APP_EXE" ] && [ -f "$DECK_DIR/CarrotMangaTranslator-app.exe" ]; then
+    setup_status done 100 "이미 설치되어 있어요"; return 0
+  fi
+  if [ ! -f "$APP_EXE" ]; then
+    # 필요한 도구 (DroidDeck 리눅스에 없으면 설치)
+    local need=""
+    command -v curl >/dev/null 2>&1 || need="$need curl"
+    command -v python3 >/dev/null 2>&1 || need="$need python3"
+    { command -v 7z || command -v 7zz || command -v 7za; } >/dev/null 2>&1 || need="$need p7zip-full"
+    if [ -n "$need" ]; then
+      setup_status installing 2 "필요한 도구 설치 중:$need (몇 분 걸려요)"
+      command -v apt-get >/dev/null 2>&1 || setup_fail "도구를 설치할 수 없어요(apt 없음):$need"
+      DEBIAN_FRONTEND=noninteractive apt-get update -y >"$LOGDIR/setup-apt.txt" 2>&1
+      # shellcheck disable=SC2086
+      DEBIAN_FRONTEND=noninteractive apt-get install -y $need >>"$LOGDIR/setup-apt.txt" 2>&1 \
+        || { [ "${need# p7zip-full}" != "$need" ] && DEBIAN_FRONTEND=noninteractive apt-get install -y 7zip >>"$LOGDIR/setup-apt.txt" 2>&1; }
+    fi
+    command -v curl >/dev/null 2>&1 || setup_fail "curl 설치 실패 (인터넷 연결을 확인하세요)"
+    local SEVENZ="" c
+    for c in 7z 7zz 7za; do command -v "$c" >/dev/null 2>&1 && { SEVENZ=$c; break; }; done
+    [ -n "$SEVENZ" ] || setup_fail "압축 해제 도구(7-Zip) 설치 실패 (인터넷 연결을 확인하세요)"
+
+    setup_status installing 4 "최신 당근 찾는 중"
+    local url; url=$(release_setup_url)
+    [ -n "$url" ] || setup_fail "당근 설치 파일 주소를 찾지 못했어요 (인터넷 연결을 확인하세요)" 4
+    local total; total=$(curl -fsSIL -m 30 "$url" 2>/dev/null | tr -d '\r' | sed -n 's/^[Cc]ontent-[Ll]ength: *//p' | tail -n1)
+    if [ -f "$SETUP" ] && [ "$(cat "$SETUP.url" 2>/dev/null)" != "$url" ]; then rm -f "$SETUP"; fi
+    printf '%s' "$url" > "$SETUP.url"
+    local ok_dl=0 i
+    for i in 1 2 3 4 5; do
+      curl -fsL --retry 3 -C - -o "$SETUP" "$url" >>"$LOGDIR/setup-download.txt" 2>&1 &
+      local cp=$!
+      while kill -0 "$cp" 2>/dev/null; do
+        local have; have=$(stat -c %s "$SETUP" 2>/dev/null || echo 0)
+        if [ -n "$total" ] && [ "$total" -gt 0 ] 2>/dev/null; then
+          setup_status installing $((5 + have * 60 / total)) "당근 내려받는 중 $((have / 1048576))/$((total / 1048576)) MB (와이파이 추천)"
+        else
+          setup_status installing 10 "당근 내려받는 중 $((have / 1048576)) MB"
+        fi
+        sleep 3
+      done
+      wait "$cp" && { ok_dl=1; break; }
+      setup_status installing 5 "다운로드가 끊겨서 이어받는 중 ($i/5)"
+      sleep $((i * 3))
+    done
+    [ "$ok_dl" = 1 ] || setup_fail "당근을 내려받지 못했어요. 와이파이를 확인하고 다시 시도하면 이어서 받아요." 5
+    [ "$(head -c2 "$SETUP")" = "MZ" ] || { rm -f "$SETUP"; setup_fail "받은 파일이 손상됐어요. 다시 시도해 주세요." 5; }
+
+    setup_status installing 66 "설치 파일 여는 중 (몇 분 걸려요)"
+    local X="$BASE/extract"; rm -rf "$X"; mkdir -p "$X/setup" "$X/app"
+    { "$SEVENZ" x -y -o"$X/setup" "$SETUP" >"$LOGDIR/7z-setup.txt" 2>&1; [ $? -le 1 ]; } || { rm -rf "$X"; setup_fail "설치 파일을 열지 못했어요 (저장 공간을 확인하세요)" 66; }
+    local PKG; PKG=$(find "$X/setup" -type f \( -iname 'app-64.zip' -o -iname 'app-64.7z' -o -iname 'app-*.zip' -o -iname 'app-*.7z' \) 2>/dev/null | head -n1)
+    setup_status installing 72 "당근 프로그램 풀어 놓는 중"
+    if [ -n "$PKG" ]; then "$SEVENZ" x -y -o"$X/app" "$PKG" >"$LOGDIR/7z-app.txt" 2>&1
+    else cp -a "$X/setup/." "$X/app/" 2>/dev/null; fi
+    local SRC_EXE; SRC_EXE=$(find "$X/app" -type f -iname "$APP_EXE_NAME" 2>/dev/null | head -n1)
+    [ -n "$SRC_EXE" ] || { rm -rf "$X"; setup_fail "설치 파일 안에서 당근을 찾지 못했어요" 72; }
+    mkdir -p "$APP_DIR"
+    find "$APP_DIR" -mindepth 1 -maxdepth 1 ! -name data ! -name data-root.txt -exec rm -rf {} + 2>/dev/null
+    cp -a "$(dirname "$SRC_EXE")/." "$APP_DIR/" || { rm -rf "$X"; setup_fail "당근 파일 복사 실패 (저장 공간을 확인하세요)" 72; }
+    rm -rf "$X"
+    mkdir -p "$APP_DIR/data"
+    [ -f "$APP_DIR/data/.manga-gemma-translator-data" ] || printf 'manga-gemma-translator data root\r\n' > "$APP_DIR/data/.manga-gemma-translator-data"
+    [ -f "$APP_DIR/data-root.txt" ] || printf '%s' "$APP_DIR_WIN\\data" > "$APP_DIR/data-root.txt"
+    rm -f "$SETUP" "$SETUP.url"
+  fi
+
+  setup_status installing 80 "폰 저장소로 옮기는 중 (몇 분 걸려요)"
+  ( src=$(du -sm "$APP_DIR" 2>/dev/null | cut -f1)
+    while sleep 4; do
+      [ -d "$BASE/setup.lock" ] || break
+      d=$(du -sm "$DECK_DIR" 2>/dev/null | cut -f1)
+      [ -n "$src" ] && [ "$src" -gt 0 ] && [ "$(sed -n 's/^state=//p' "$SETUP_STATUS")" = installing ] \
+        && [ "$(sed -n 's/^pct=//p' "$SETUP_STATUS")" -ge 80 ] 2>/dev/null \
+        && setup_status installing $((80 + (d > src ? src : d) * 18 / src)) "폰 저장소로 옮기는 중 ${d}/${src} MB" >/dev/null
+    done ) &
+  local mon=$!
+  local out; out=$(deck_sync 2>&1); local rc=$?
+  kill "$mon" 2>/dev/null
+  [ "$rc" = 0 ] || setup_fail "폰 저장소로 옮기지 못했어요: $(printf '%s' "$out" | head -n3 | tr '\n' ' ')" 80
+  setup_status installing 99 "마무리 중"
+  get_inbox_server >/dev/null 2>&1
+  setup_status done 100 "설치 끝! 당근을 켜는 중이에요"
+  return 0
+}
+if [ "$MODE" = setup ]; then
+  headless_install
+  exit $?
+fi
 
 # DroidDeck 게임 방식: 실행기(CarrotMangaTranslator.exe)가 당근을 켜기 직전에 부름
 #   대기 중인 설정 적용 + 폰 앱 도우미 켜기 (데스크톱이 없어도 앱이 '연결됨'이 되도록)

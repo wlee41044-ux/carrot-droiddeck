@@ -23,9 +23,9 @@
 #include <string.h>
 
 #define REAL_EXE L"CarrotMangaTranslator-app.exe"
-#define LAUNCHER_VERSION 10
+#define LAUNCHER_VERSION 11
 /* 다른 실행기 파일 안에서 버전을 읽을 수 있게 박아 두는 표시 (최신일 때만 넘겨줌) */
-volatile const char VERSION_MARK[] = "CARROT-LAUNCHER-VERSION:0010;";
+volatile const char VERSION_MARK[] = "CARROT-LAUNCHER-VERSION:0011;";
 #define LOCK_DIR L".mgt-instance-lock"
 static const wchar_t *FLAGS[] = {
     L"--no-sandbox", L"--disable-gpu", L"--disable-gpu-compositing",
@@ -227,6 +227,67 @@ static void run_game_prep(const wchar_t *base, wchar_t info[3][1024]) {
     logw(L"도우미 응답: %ls", helper_up() ? L"예 (앱이 연결됨으로 보여야 함)" : L"아니오");
 }
 
+/* 당근이 아직 없음 → 리눅스 쪽 carrot.sh setup (터미널 없이 처음 설치). 진행 상황은 base\.carrot-setup.txt (폰 앱이 읽어서 보여 줌)
+ * 반환: 1 설치됨, 0 실패 (msg 에 이유) */
+static int first_install(const wchar_t *base, wchar_t info[3][1024], wchar_t *msg, int msg_len) {
+    _snwprintf(msg, msg_len, L"당근을 설치하지 못했습니다.");
+    if (!safe_unix(info[0]) || !safe_unix(info[1])) {
+        _snwprintf(msg, msg_len, L"설치 정보(carrot-linux.txt)가 없습니다.\n폰에서 '당근만화번역기' 앱을 한 번 열어 주세요. (모든 파일 접근 허용 스위치 켜기)");
+        return 0;
+    }
+    wchar_t st[MAX_PATH * 2], real[MAX_PATH * 2];
+    _snwprintf(st, MAX_PATH * 2, L"%ls\\.carrot-setup.txt", base);
+    _snwprintf(real, MAX_PATH * 2, L"%ls\\%ls", base, REAL_EXE);
+    DeleteFileW(st);
+    static wchar_t args[2048], c1[4096], c2[4096];
+    _snwprintf(args, 2048, L"HOME=%ls PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin /bin/bash %ls setup", info[1], info[0]);
+    logw(L"처음 설치 시작: %ls", args);
+    _snwprintf(c1, 4096, L"/usr/bin/env %ls", args);
+    int started = spawn(NULL, c1, base, L"설치 방법1 /usr/bin/env") && wait_file(st, 20000);
+    if (!started) {
+        _snwprintf(c2, 4096, L"Z:\\usr\\bin\\env %ls", args);
+        started = spawn(L"Z:\\usr\\bin\\env", c2, base, L"설치 방법2 Z:\\usr\\bin\\env") && wait_file(st, 20000);
+    }
+    if (!started) {
+        _snwprintf(msg, msg_len, L"설치 프로그램(carrot.sh)을 시작하지 못했습니다.\n\n확인해 주세요:\n1) 폰 앱 '당근만화번역기'를 열어 '모든 파일 접근' 켜기\n2) DroidDeck 설정 → 저장소 → 'Linux에서 휴대폰 저장소' 켜기\n그다음 당근을 다시 켜 주세요.");
+        return 0;
+    }
+    /* 최대 3시간. 상태 파일이 20분 넘게 안 바뀌면 멈춘 것으로 봄 */
+    DWORD t0 = GetTickCount();
+    FILETIME last_ft = {0, 0};
+    DWORD last_change = GetTickCount();
+    for (;;) {
+        Sleep(2000);
+        HANDLE f = CreateFileW(st, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+        if (f != INVALID_HANDLE_VALUE) {
+            static char buf[4096];
+            DWORD got = 0;
+            FILETIME ft;
+            if (GetFileTime(f, NULL, NULL, &ft) && CompareFileTime(&ft, &last_ft) != 0) { last_ft = ft; last_change = GetTickCount(); }
+            ReadFile(f, buf, sizeof(buf) - 1, &got, NULL);
+            CloseHandle(f);
+            buf[got] = 0;
+            if (strstr(buf, "state=done")) { logw(L"처음 설치 끝"); return file_exists(real); }
+            if (strstr(buf, "state=fail")) {
+                char *m = strstr(buf, "msg=");
+                if (m) {
+                    m += 4;
+                    char *e = strchr(m, '\n');
+                    if (e) *e = 0;
+                    wchar_t wm[1024];
+                    MultiByteToWideChar(CP_UTF8, 0, m, -1, wm, 1024);
+                    _snwprintf(msg, msg_len, L"당근 설치 실패: %ls\n\n당근을 다시 켜면 이어서 설치해요.", wm);
+                }
+                logw(L"처음 설치 실패");
+                return 0;
+            }
+        }
+        if (file_exists(real) && GetTickCount() - t0 > 5000 && GetTickCount() - last_change > 60000) return 1;
+        if (GetTickCount() - last_change > 20UL * 60 * 1000) { _snwprintf(msg, msg_len, L"설치가 20분 넘게 멈춰 있습니다. 당근을 다시 켜면 이어서 해요."); return 0; }
+        if (GetTickCount() - t0 > 3UL * 3600 * 1000) { _snwprintf(msg, msg_len, L"설치가 너무 오래 걸립니다. 당근을 다시 켜 주세요."); return 0; }
+    }
+}
+
 /* 명령줄에서 첫 인자(실행 파일 이름)를 건너뛴 나머지 */
 static const wchar_t *rest_args(const wchar_t *cl);
 
@@ -406,6 +467,18 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
         }
     }
 
+    if (safe_unix(info[0]) && safe_unix(info[1])) {
+        wchar_t helper_dst[1100], d1[1100];
+        _snwprintf(d1, 1100, L"Z:%ls/carrot", info[1]);
+        for (wchar_t *q = d1; *q; q++) if (*q == L'/') *q = L'\\';
+        CreateDirectoryW(d1, NULL);
+        wcsncat(d1, L"\\bin", 1099 - wcslen(d1));
+        CreateDirectoryW(d1, NULL);
+        _snwprintf(helper_dst, 1100, L"%ls/carrot/bin/inbox_server.py", info[1]);
+        sync_linux_file(base, L"carrot.sh", info[0], "SCRIPT_VERSION=");
+        sync_linux_file(base, L"inbox_server.py", helper_dst, "VERSION = ");
+    }
+
     /* 진짜 당근: 같은 폴더의 -app.exe, 없으면 리눅스 안에 설치된 당근(데이터 폴더의 상위 폴더)을 바로 실행 */
     wchar_t real[MAX_PATH * 2], run_dir[MAX_PATH * 2];
     _snwprintf(real, MAX_PATH * 2, L"%ls\\%ls", base, REAL_EXE);
@@ -423,10 +496,17 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
         SetEnvironmentVariableW(L"MANGA_TRANSLATOR_DATA_ROOT", root);   /* 그 폴더의 data-root.txt(C:\\…)는 이 환경에서 안 맞음 */
         logw(L"-app.exe 없음 → 설치된 당근 사용: %ls (데이터 %ls)", real, root);
         if (GetFileAttributesW(real) == INVALID_FILE_ATTRIBUTES) {
-            logw(L"설치된 당근도 없음");
-            MessageBoxW(NULL, L"당근 프로그램을 찾지 못했습니다.\n\n폰에서 '당근만화번역기' 앱을 열면 앱이 알아서 고쳐요.\n(처음 한 번: 모든 파일 접근 허용 스위치 켜기)",
-                        L"당근망가번역기", MB_ICONERROR);
-            return 1;
+            logw(L"설치된 당근도 없음 → 처음 설치");
+            static wchar_t why[1400];
+            if (!first_install(base, info, why, 1400)) {
+                MessageBoxW(NULL, why, L"당근망가번역기", MB_ICONERROR);
+                return 1;
+            }
+            /* 설치가 폰 저장소 사본(-app.exe)까지 만들어 둠 → 그걸로 실행 */
+            _snwprintf(real, MAX_PATH * 2, L"%ls\%ls", base, REAL_EXE);
+            _snwprintf(run_dir, MAX_PATH * 2, L"%ls", base);
+            g_real_name = REAL_EXE;
+            SetEnvironmentVariableW(L"MANGA_TRANSLATOR_DATA_ROOT", NULL);
         }
     }
 
@@ -437,18 +517,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
     _snwprintf(restart_flag, MAX_PATH * 2, L"%ls\\.carrot-restart", base);
     DeleteFileW(restart_flag);
     DWORD code = 0;
-
-    if (safe_unix(info[0]) && safe_unix(info[1])) {
-        wchar_t helper_dst[1100], d1[1100];
-        _snwprintf(d1, 1100, L"Z:%ls/carrot", info[1]);
-        for (wchar_t *q = d1; *q; q++) if (*q == L'/') *q = L'\\';
-        CreateDirectoryW(d1, NULL);
-        wcsncat(d1, L"\\bin", 1099 - wcslen(d1));
-        CreateDirectoryW(d1, NULL);
-        _snwprintf(helper_dst, 1100, L"%ls/carrot/bin/inbox_server.py", info[1]);
-        sync_linux_file(base, L"carrot.sh", info[0], "SCRIPT_VERSION=");
-        sync_linux_file(base, L"inbox_server.py", helper_dst, "VERSION = ");
-    }
 
   again:
     run_game_prep(base, info);

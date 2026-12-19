@@ -357,6 +357,48 @@ public class MainActivity extends Activity {
             return;
         }
         stepLine(gateStep1, 2, "DroidDeck 앱");
+        if (!connected && Build.VERSION.SDK_INT >= 30 && (!carrotOnPhone() || setupRunning(setupStatus()))) {
+            JSONObject st = allFiles() ? setupStatus() : null;
+            if (!allFiles()) {
+                gateSpinner.setVisibility(View.GONE);
+                stepLine(gateStep2, 1, "당근 설치 (터미널 필요 없음)");
+                stepLine(gateStep3, 0, "당근망가번역기 실행");
+                gateTitle.setText("처음 설치: 스위치 하나만 켜 주세요");
+                gateDetail.setText("앱이 당근 설치 파일을 폰 저장소(Download/CarrotMangaTranslator)에 넣어 둘 수 있게 '모든 파일 접근'을 켜 주세요.\n켜고 뒤로 가기를 누르면 돼요.");
+                gateButtons("모든 파일 접근 켜기", () -> { afterDeckTree = null; openAllFilesSettings(); }, null, null);
+                return;
+            }
+            if (setupRunning(st)) {
+                stepLine(gateStep2, 1, "당근 설치 중 " + st.optInt("pct", 0) + "%");
+                stepLine(gateStep3, 0, "당근망가번역기 실행");
+                gateTitle.setText("당근을 설치하고 있어요 · " + st.optInt("pct", 0) + "%");
+                gateDetail.setText(st.optString("msg", "") + "\n\n처음 한 번만 해요. 수백 MB를 받아서 10~30분쯤 걸려요 (와이파이 추천).\n"
+                        + (bgOk() ? "이 앱에서 기다려도 돼요." : "DroidDeck이 쉬면 설치도 멈춰요. 'DroidDeck이 쉬지 않게'를 먼저 해 두세요."));
+                if (bgOk()) gateButtons(null, null, null, null);
+                else gateButtons("DroidDeck이 쉬지 않게 (같이 하기)", this::startBgGuide, null, null);
+                return;
+            }
+            gateSpinner.setVisibility(View.GONE);
+            stepLine(gateStep3, 0, "당근망가번역기 실행");
+            if (st != null && "fail".equals(st.optString("state"))) {
+                stepLine(gateStep2, 3, "당근 설치 실패");
+                gateTitle.setText("당근 설치가 멈췄어요");
+                gateDetail.setText(st.optString("msg", "") + "\n\n'다시 시도'를 누르면 받던 데서 이어서 해요.");
+                gateButtons("다시 시도", () -> { noReturnOnce = true; openDeckLink(); }, "게임 추가 안내 다시 보기", this::startAddGameGuide);
+                return;
+            }
+            stepLine(gateStep2, 1, "당근 설치 (터미널 필요 없음)");
+            if (gameOk() || (st != null && "done".equals(st.optString("state")))) {
+                gateTitle.setText("당근을 켜 주세요");
+                gateDetail.setText("DroidDeck에 추가한 당근을 켜면 설치가 자동으로 시작돼요.");
+                gateButtons("당근 열기", () -> { noReturnOnce = true; openDeckLink(); }, "게임 추가 안내 다시 보기", this::startAddGameGuide);
+            } else {
+                gateTitle.setText("처음 설치 (터미널 필요 없음)");
+                gateDetail.setText("1) DroidDeck에 당근을 게임으로 추가해요. 안내 카드가 누를 곳을 하나씩 알려 줘요.\n2) 추가한 당근을 켜면 당근 설치가 자동으로 시작돼요.\n\n설치 진행 상황은 이 앱에 보여요.");
+                gateButtons("같이 하기 (게임 추가)", this::startAddGameGuide, "DroidDeck 열기", this::openDroidDeckHome);
+            }
+            return;
+        }
         if (!connected && deckDirect()) {
             // DroidDeck 게임 방식: 링크로 당근을 바로 띄움 (데스크톱·도우미 없이)
             stepLine(gateStep2, 2, "DroidDeck 게임으로 연결됨");
@@ -374,9 +416,8 @@ public class MainActivity extends Activity {
             stepLine(gateStep2, 1, "당근 도우미 연결 (DroidDeck 켜는 중)");
             stepLine(gateStep3, 0, "당근망가번역기 실행");
             gateTitle.setText("DroidDeck을 켜고 있어요");
-            gateDetail.setText("DroidDeck 바탕화면이 뜨면 당근이 자동으로 켜져요.\n바탕화면이 보이면 이 앱으로 돌아와 주세요.\n\n처음이라면 아래 '처음 설치'를 눌러 터미널에 붙여넣으세요.");
-            gateButtons("DroidDeck 열기", this::openDroidDeck,
-                    "처음 설치: 명령 복사 + DroidDeck 열기", () -> copyAndOpen(INSTALL_CMD, "설치 명령을 복사했어요. DroidDeck 터미널(Konsole)에 붙여넣고 Enter."));
+            gateDetail.setText("DroidDeck 바탕화면이 뜨면 당근이 자동으로 켜져요.\n바탕화면이 보이면 이 앱으로 돌아와 주세요.");
+            gateButtons("DroidDeck 열기", this::openDroidDeck, "당근 열기 (게임으로)", () -> { noReturnOnce = true; openDeckLink(); });
             if (!deckOpenedOnce && resumed) {
                 deckOpenedOnce = true;
                 main.postDelayed(() -> { if (!connected && !inApp && resumed) openDroidDeck(); }, 1500);
@@ -1139,6 +1180,7 @@ public class MainActivity extends Activity {
     String repairDeckFolderFiles() {
         byte[] launcher = bundledLauncher();
         java.io.File dir = new java.io.File(android.os.Environment.getExternalStorageDirectory(), "Download/CarrotMangaTranslator");
+        if (launcher != null && !dir.isDirectory()) dir.mkdirs();   // 처음: 폴더부터 만들어 둠 (DroidDeck '게임 추가'에서 고를 수 있게)
         if (launcher == null || !dir.isDirectory()) return null;
         List<String> done = new ArrayList<>();
         try {
@@ -1248,6 +1290,21 @@ public class MainActivity extends Activity {
                 }
             }
         }
+        if (j == null && !bgOk() && canOverlay() && Build.VERSION.SDK_INT >= 30 && allFiles()) {
+            JSONObject st = setupStatus();
+            if (setupRunning(st) && p.getLong("setup_bg_guided", 0) != st.optLong("at", 0) / 3600) {
+                p.edit().putLong("setup_bg_guided", st.optLong("at", 0) / 3600).apply();
+                main.post(() -> showGuide("설치하는 동안 이것만 해 두세요", new String[]{
+                        "당근 설치가 시작됐어요! DroidDeck이 쉬면 설치도 멈춰요.\n폰의 뒤로 가기(◁)를 한 번 누르세요. 옆에 메뉴가 열려요.",
+                        "옆 메뉴에서 톱니바퀴(⚙) 아이콘을 누르세요.",
+                        "설정에서 '세션 동작' 을 누르세요.",
+                        "'백그라운드 동작' 에서 '안 함' 을 누르세요.",
+                        "뒤로 가기로 메뉴를 닫고 '다 했어요'.\n이 앱에서 설치 진행 상황(%)을 볼 수 있어요."},
+                        () -> { },
+                        () -> prefs().edit().putBoolean("bg_ok", true).apply()));
+                return;
+            }
+        }
         if (returnWhenRunning && j != null && "running".equals(j.optString("carrot"))) {
             returnWhenRunning = false;
             // 당근 창이 뜰 시간을 조금 주고 복귀
@@ -1341,6 +1398,34 @@ public class MainActivity extends Activity {
     void openDroidDeckHome() {
         try { startActivity(getPackageManager().getLaunchIntentForPackage(DROIDDECK_PACKAGE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); }
         catch (Exception e) { openDroidDeck(); }
+    }
+
+    // ------------------------------------------------------------------ 터미널 없이 처음 설치
+    // 실행기(CarrotMangaTranslator.exe)가 당근이 없으면 DroidDeck 리눅스에서 carrot.sh setup 을 돌리고
+    // Download/CarrotMangaTranslator/.carrot-setup.txt 에 state=installing|done|fail, pct, msg, at 을 적음
+    java.io.File deckDirFile() { return new java.io.File(android.os.Environment.getExternalStorageDirectory(), "Download/CarrotMangaTranslator"); }
+
+    boolean carrotOnPhone() { return new java.io.File(deckDirFile(), DECK_APP_EXE).isFile(); }
+
+    JSONObject setupStatus() {
+        java.io.File f = new java.io.File(deckDirFile(), ".carrot-setup.txt");
+        if (!f.isFile()) return null;
+        try (InputStream in = new java.io.FileInputStream(f)) {
+            JSONObject o = new JSONObject();
+            for (String line : new String(readAllBytes(in), "UTF-8").split("\n")) {
+                int e = line.indexOf('=');
+                if (e > 0) o.put(line.substring(0, e).trim(), line.substring(e + 1).trim());
+            }
+            return o;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 설치가 지금 진행 중 (상태 파일이 최근 20분 안에 바뀜) */
+    boolean setupRunning(JSONObject st) {
+        return st != null && "installing".equals(st.optString("state"))
+                && System.currentTimeMillis() / 1000 - st.optLong("at", 0) < 20 * 60;
     }
 
     void startAddGameGuide() {
