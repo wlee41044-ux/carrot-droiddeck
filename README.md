@@ -109,7 +109,7 @@ DroidDeck은 폰의 `/sdcard/Download` 같은 폴더를 읽지 못하는 경우�
 
 ### 설치 (한 번만)
 1. 폰의 크롬(또는 삼성 인터넷)에서 이 주소를 엽니다:
-   `https://github.com/wlee41044-ux/carrot-droiddeck/releases/latest/download/CarrotSend.apk`
+   `https://github.com/wlee41044-ux/carrot-droiddeck/raw/main/apk/CarrotSend.apk`
 2. 다운로드가 끝나면 알림을 눌러 설치합니다.
    - "출처를 알 수 없는 앱" 경고가 나오면 **설정 → 이 출처 허용**을 켜고 다시 **설치**.
    - Play 프로텍트 경고가 나오면 **세부정보 → 무시하고 설치**. (Play 스토어 앱이 아니라서 나오는 경고입니다)
