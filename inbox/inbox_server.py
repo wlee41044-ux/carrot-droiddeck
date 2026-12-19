@@ -22,7 +22,7 @@ import unicodedata
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-VERSION = 9
+VERSION = 10
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 INBOX = os.path.abspath(ARGS[0] if ARGS else "./CarrotInbox")
 PORT = int(ARGS[1]) if len(ARGS) > 1 else 38517
@@ -589,13 +589,81 @@ remote_jobs = {}          # id -> {"id","title","state","done","total","error","
 remote_lock = threading.Lock()
 
 
-def cdp_port():
+_CDP_ARG_RE = re.compile(rb"--remote-debugging-port=(\d{4,5})")
+
+
+def cdp_port_from_proc():
+    """켜져 있는 당근 명령줄에서 조종 통로 번호 찾기 (번호 파일이 없거나 옛것일 때)"""
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            with open("/proc/%s/cmdline" % pid, "rb") as f:
+                line = f.read()
+        except OSError:
+            continue
+        m = _CDP_ARG_RE.search(line)
+        if m and b"--type=" not in line:
+            port = int(m.group(1))
+            if 1024 < port < 65536:
+                return port
+    return None
+
+
+def cdp_port_candidates():
+    out = []
     try:
         with open(CDP_PORT_FILE, encoding="utf-8") as f:
             port = int(f.read().strip())
-        return port if 1024 < port < 65536 else None
+        if 1024 < port < 65536:
+            out.append(port)
     except (OSError, ValueError):
-        return None
+        pass
+    p2 = cdp_port_from_proc()
+    if p2 and p2 not in out:
+        out.insert(0, p2)   # 지금 켜진 당근의 명령줄이 가장 정확
+    return out
+
+
+def cdp_port():
+    c = cdp_port_candidates()
+    return c[0] if c else None
+
+
+def _cdp_targets(port, timeout=5):
+    with _urlreq.build_opener(_urlreq.ProxyHandler({})).open("http://127.0.0.1:%d/json/list" % port, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+_why_cache = [0.0, ""]
+
+
+def remote_why_cached():
+    if time.time() - _why_cache[0] > 5:
+        try:
+            _why_cache[1] = remote_why()
+        except Exception as e:
+            _why_cache[1] = "확인 실패: %s" % e
+        _why_cache[0] = time.time()
+    return _why_cache[1]
+
+
+def remote_why():
+    """폰 번역 통로가 안 될 때 이유 (앱 화면에 작게 표시)"""
+    if carrot_state() != "running":
+        return "당근 꺼짐"
+    has_file = os.path.isfile(CDP_PORT_FILE)
+    proc = cdp_port_from_proc()
+    if not has_file and not proc:
+        return "통로 번호 없음 (당근이 실행기 없이 켜짐, 또는 옛 실행기)"
+    err = None
+    for port in cdp_port_candidates():
+        try:
+            _cdp_targets(port, timeout=2)
+            return "ok"
+        except Exception as e:
+            err = "통로 %s 응답 없음: %s" % (port, str(e)[:80])
+    return err or "통로 번호 없음"
 
 
 class _WS:
@@ -667,11 +735,18 @@ class _WS:
 
 def cdp_eval(expression, timeout=60):
     """당근 화면(렌더러)에서 자바스크립트 실행 → 값"""
-    port = cdp_port()
-    if not port:
-        raise RuntimeError("당근이 폰 조종 모드로 켜져 있지 않아요 (실행기 v8 이상 필요). 당근을 한 번 다시 켜 주세요.")
-    with _urlreq.build_opener(_urlreq.ProxyHandler({})).open("http://127.0.0.1:%d/json/list" % port, timeout=5) as r:
-        targets = json.loads(r.read().decode("utf-8"))
+    ports = cdp_port_candidates()
+    if not ports:
+        raise RuntimeError("당근이 폰 조종 모드로 켜져 있지 않아요. DroidDeck에서 당근을 끄고 앱의 '당근 열기'로 다시 켜 주세요.")
+    targets, last = None, None
+    for port in ports:
+        try:
+            targets = _cdp_targets(port)
+            break
+        except Exception as e:
+            last = e
+    if targets is None:
+        raise RuntimeError("당근 조종 통로가 대답하지 않아요: %s" % last)
     pages = [t for t in targets if t.get("type") == "page" and t.get("webSocketDebuggerUrl")]
     main = [t for t in pages if "index.html" in t.get("url", "") and "panel" not in t.get("url", "")] or pages
     if not main:
@@ -938,7 +1013,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_json(200, {"ok": True, "app": "carrot-droiddeck-inbox", "version": VERSION, "inbox": INBOX_WIN,
                                         "carrot": carrot_state(), "installed": installed(), "progress": progress_text(), "deck": deck_ready(),
                                         "canLaunch": bool(SCRIPT) and os.path.isfile(SCRIPT), "session": SESSION,
-                                        "login": login_info(), "remote": bool(cdp_port()) and carrot_state() == "running",
+                                        "login": login_info(), "remote": remote_why_cached() == "ok", "remote_why": remote_why_cached(),
                                         "jobs": remote_status()})
         if url.path == "/settings":
             return self.send_json(200, settings_json())

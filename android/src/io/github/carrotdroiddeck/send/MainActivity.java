@@ -758,7 +758,7 @@ public class MainActivity extends Activity {
         getSharedPreferences("app", MODE_PRIVATE).edit().putBoolean("bg_tip_shown", true).apply();
         new AlertDialog.Builder(this)
                 .setTitle("DroidDeck이 쉬어서 연결이 끊겼어요")
-                .setMessage("DroidDeck 설정 하나(백그라운드 동작 → 안 함)만 바꾸면 다른 앱에 가도 안 끊겨요.\n안내 카드가 누를 곳을 하나씩 알려 줘요. (3번 누르기)")
+                .setMessage("DroidDeck 설정 하나(백그라운드 동작 → 안 함)만 바꾸면 다른 앱에 가도 안 끊겨요.\n안내 카드가 누를 곳을 하나씩 알려 줘요. (4번 누르기)")
                 .setPositiveButton("같이 하기", (d, w) -> startBgGuide())
                 .setNegativeButton("나중에", null)
                 .show();
@@ -1278,7 +1278,7 @@ public class MainActivity extends Activity {
         if (!gameOk())
             todo.add(new Object[]{"당근을 DroidDeck 게임으로 추가", "안내 카드가 누를 곳을 알려 줘요", (Runnable) this::startAddGameGuide});
         else if (!bgOk())
-            todo.add(new Object[]{"DroidDeck이 쉬지 않게 (연결 끊김 해결)", "안내 카드를 따라 3번 누르기", (Runnable) this::startBgGuide});
+            todo.add(new Object[]{"DroidDeck이 쉬지 않게 (연결 끊김 해결)", "안내 카드를 따라 4번 누르기", (Runnable) this::startBgGuide});
         if (todo.isEmpty()) { setupBox.setVisibility(View.GONE); return; }
         setupBox.setVisibility(View.VISIBLE);
         setupBox.addView(text("한 번만 할 일 · " + todo.size() + "개 남음", 14, ACCENT_BD, true));
@@ -1337,8 +1337,9 @@ public class MainActivity extends Activity {
 
     void startBgGuide() {
         showGuide("DroidDeck이 쉬지 않게", new String[]{
-                "당근 화면이 뜨면 폰의 뒤로 가기(◁)를 한 번 누르세요. 메뉴가 열려요.",
-                "메뉴에서 '세션 동작' 을 누르세요.",
+                "당근 화면이 뜨면 폰의 뒤로 가기(◁)를 한 번 누르세요. 옆에 메뉴가 열려요.",
+                "옆 메뉴에서 톱니바퀴(⚙) 아이콘을 누르세요. 설정이 열려요.",
+                "설정에서 '세션 동작' 을 누르세요.",
                 "'백그라운드 동작' 에서 '안 함' 을 누르세요.",
                 "뒤로 가기로 메뉴를 닫고 '다 했어요' 를 누르세요.\n앱이 20초 동안 연결이 유지되는지 보고 알아서 체크해요."},
                 () -> { noReturnOnce = true; openDeckLink(); },
@@ -1350,6 +1351,7 @@ public class MainActivity extends Activity {
     static final String BOX_JOBS = "carrot-app-jobs.json";
     LinearLayout jobsBox;
     boolean remoteReady = false;
+    String remoteWhy = "";
     JSONArray remoteJobs = new JSONArray();
     JSONArray queuedJobs = new JSONArray();   // 아직 당근에 못 넘긴 것 (화면 표시용)
 
@@ -1449,6 +1451,11 @@ public class MainActivity extends Activity {
             TextView w = text("지금 켜진 당근은 폰 번역 연결이 없어요. DroidDeck에서 당근을 완전히 끄고(세션 종료) 이 앱의 '당근 열기'로 다시 켜 주세요. 기다리던 원고는 그때 자동으로 시작돼요.", 13, ACCENT_BD, false);
             w.setPadding(0, dp(6), 0, 0);
             jobsBox.addView(w);
+            if (!remoteWhy.isEmpty()) {
+                TextView why = text("이유: " + remoteWhy, 12, SUB, false);
+                why.setPadding(0, dp(4), 0, 0);
+                jobsBox.addView(why);
+            }
         }
         boolean anyDone = false;
         for (JSONObject j : list) {
@@ -2616,7 +2623,7 @@ public class MainActivity extends Activity {
         String wasCarrot = carrot;
         connected = j != null;
         learnSetup(j);
-        if (j != null) { remoteReady = j.optBoolean("remote", false); JSONArray ja = j.optJSONArray("jobs"); if (ja != null) remoteJobs = ja; }
+        if (j != null) { remoteReady = j.optBoolean("remote", false); remoteWhy = j.optString("remote_why", "도우미가 옛 버전 (v" + j.optInt("version", 0) + ")"); JSONArray ja = j.optJSONArray("jobs"); if (ja != null) remoteJobs = ja; }
         if (j != null) {
             helperVersion = j.optInt("version", 0);
             installed = j.optBoolean("installed", false);

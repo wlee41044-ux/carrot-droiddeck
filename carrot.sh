@@ -150,7 +150,7 @@ inbox_env() {  # 도우미(inbox_server.py)에 넘기는 값
       CARROT_DATA="$APP_DIR/data" CARROT_APP_EXE="$APP_EXE" CARROT_PENDING="$PENDING_SETTINGS" CARROT_LOGDIR="$LOGDIR" \
       CARROT_DECK_DIR="$DECK_DIR" CARROT_SESSION="${CARROT_SESSION:-desktop}" CARROT_LOGIN_FILE="$URLFILE" "$@"
 }
-HELPER_VERSION=9
+HELPER_VERSION=10
 # 이 스크립트 자동 업데이트: 새 파일로 바꿔치기(mv)만 하므로 지금 실행 중인 것은 그대로, 다음 실행부터 새 버전
 self_update() {
   local tmp="$SELF_PATH.new"
@@ -418,6 +418,11 @@ if [ "$MODE" = gamefix ]; then
   date
   install_bin_launcher && echo "실행기 v$DECK_LAUNCHER_VERSION 준비"
   get_inbox_server >/dev/null 2>&1
+  # 켜져 있는 도우미가 옛 버전이면 바로 새것으로 (다음 실행까지 기다리지 않게)
+  v=$(inbox_version)
+  if [ -n "$v" ] && [ "$v" -lt "$HELPER_VERSION" ] 2>/dev/null; then
+    CARROT_SESSION=game start_inbox && echo "도우미 v$v → v$HELPER_VERSION"
+  fi
   if [ -f "$APP_EXE" ] && [ -d "$DECK_DIR" ] && [ ! -f "$DECK_DIR/CarrotMangaTranslator-app.exe" ]; then
     swap_in "$APP_EXE" "$DECK_DIR/CarrotMangaTranslator-app.exe" && echo "빠진 CarrotMangaTranslator-app.exe 채움"
   fi
