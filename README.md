@@ -1,0 +1,208 @@
+# carrot-droiddeck
+
+안드로이드 폰(갤럭시 S24 등)의 **DroidDeck** 앱 안에서 Windows용
+[당근망가번역기](https://github.com/ucx0204/CarrotMangaTranslator)를 설치하고 실행하는 스크립트입니다.
+
+> ⚠️ **비공식**입니다. 당근망가번역기는 공식적으로 Windows 10/11과 Apple Silicon macOS만 지원합니다.
+> 이 스크립트는 DroidDeck에 들어 있는 **Proton Experimental (ARM64)** 으로 Windows판을 돌리는 방식이라
+> PC보다 많이 느리고, 일부 기능은 동작하지 않을 수 있습니다. 문제가 생겨도 원 개발자에게 문의하지 마세요.
+
+---
+
+## 바로 쓰기 (3단계)
+
+### 1. 터미널 열기
+DroidDeck에서 **Konsole(터미널)** 을 엽니다. `root@DroidDeck` 같은 글자가 보이면 됩니다.
+
+### 2. 아래 한 줄을 복사해서 붙여넣고 Enter
+
+```
+curl -fsSLo ~/carrot.sh https://raw.githubusercontent.com/wlee41044-ux/carrot-droiddeck/main/carrot.sh && bash ~/carrot.sh
+```
+
+### 3. 기다리기
+화면에 `[1단계]`, `[2단계]` … 가 차례로 나옵니다. 아래 표를 보며 기다리세요.
+
+| 화면에 보이는 글자 | 무슨 뜻 | 걸리는 시간 |
+| --- | --- | --- |
+| `[1단계] 기본 환경 확인` | 폰 환경 점검 | 몇 초 (python3 설치가 필요하면 1~2분) |
+| `[2단계] Proton (ARM64) 찾기` | Steam에 있는 Proton 찾기 | 몇 초 |
+| `[3단계] Proton 동작 시험` | 가상 Windows 만들기 | **처음만 2~5분** |
+| `[4단계] 최신 설치 파일 주소 찾기` | GitHub에서 최신 버전 확인 | 몇 초 |
+| `[5단계] 설치 파일 내려받기` | 설치 파일 다운로드(%가 올라감) | 와이파이에 따라 1~10분 |
+| `[6단계] 조용히 설치하기` | 화면 없이 자동 설치 | 1~10분 (멈춘 것처럼 보여도 기다리세요) |
+| `[7단계] 당근망가번역기 실행` | **앱 창이 뜹니다** | 1~3분 |
+
+✅ **당근망가번역기 창이 뜨면 성공**입니다. 앱을 쓰는 동안 **터미널은 닫지 마세요.**
+
+### 다음부터 실행할 때
+터미널에 이것만 입력하세요. (설치는 건너뛰고 바로 실행됩니다)
+
+```
+bash ~/carrot.sh
+```
+
+> 처음 한 줄을 다시 붙여넣어도 괜찮습니다. 스크립트가 최신판으로 바뀌고 바로 실행됩니다.
+
+---
+
+## 처음 한 번만 하는 앱 설정
+
+앱 창이 뜨면 `Ctrl + ,` (또는 **설정 열기**)를 누릅니다.
+
+### ① 번역 엔진: Claude Code 로그인
+1. 왼쪽 목록에서 **번역** → 엔진에서 **Claude Code** 선택
+2. **로그인** 버튼을 누릅니다. 처음에는 Claude 실행 파일을 자동으로 내려받아서 1~3분 걸립니다.
+3. **터미널 쪽을 보세요.** 아래처럼 `****` 로 둘러싼 주소가 나타납니다.
+   ```
+   ************************************************************
+    브라우저 열기 요청이 왔습니다. 아래 주소를 폰 브라우저(크롬 등)에
+    붙여넣어 로그인하세요.
+    https://claude.ai/oauth/authorize?......
+   ************************************************************
+   ```
+   - 브라우저가 저절로 열리면 그대로 로그인하면 됩니다.
+   - 안 열리면 주소를 길게 눌러 복사 → 폰의 크롬/삼성 인터넷에 붙여넣기 → Claude 계정으로 로그인 → **승인**
+   - 주소를 놓쳤으면 **새 터미널 창**에서 `bash ~/carrot.sh url` 을 입력하면 다시 보여 줍니다.
+4. 로그인이 끝나면 앱으로 돌아와 모델·추론 강도를 고릅니다.
+
+### ② OCR (글자 읽기): HayaiOCR
+1. 왼쪽 목록 **OCR** → 엔진 **HayaiOCR**
+2. 실행 장치는 **CPU** (폰에는 Windows용 GPU 가속이 없습니다)
+
+### ③ 원문 제거: AOT
+1. 왼쪽 목록 **이미지 · 원문 제거** → **AOT** 선택 (CPU)
+2. Qwen Image / FLUX Klein 은 폰에서는 너무 무거우니 고르지 마세요.
+
+### ④ 모델 받기
+1. 왼쪽 목록 **확인 · 업데이트** → **OCR/모델 확인** 실행
+2. 모델을 내려받습니다. 수 GB가 될 수 있으니 **와이파이에서** 하세요. 끝날 때까지 기다립니다.
+
+이제 앱 README의 [시작하기](https://github.com/ucx0204/CarrotMangaTranslator#시작하기)대로
+**새 원본 추가 → 번역 설정(T) → 한 페이지만 먼저 시험** 순서로 쓰면 됩니다.
+폰에서는 한 페이지 처리에 몇 분씩 걸릴 수 있습니다.
+
+> 💡 원고 이미지 넣기: 다른 앱이 받은 `/sdcard/Download` 파일은 DroidDeck에서 읽기가 막혀 있을 수 있습니다.
+> 앱의 원본 추가 창에서 안 보이면, DroidDeck 안의 브라우저로 직접 내려받거나 DroidDeck 쪽 폴더로 옮겨 주세요.
+
+---
+
+## 추가 명령어
+
+| 명령 | 하는 일 |
+| --- | --- |
+| `bash ~/carrot.sh` | 설치(필요할 때만) + 실행 |
+| `bash ~/carrot.sh doctor` | 설치/실행 없이 환경만 점검 |
+| `bash ~/carrot.sh reinstall` | 최신 버전으로 다시 설치 (작업 데이터는 유지) |
+| `bash ~/carrot.sh debug` | 아주 자세한 로그를 남기며 실행 (문제 신고용) |
+| `bash ~/carrot.sh url` | Claude 로그인 주소 다시 보기 |
+| `bash ~/carrot.sh log` | 마지막 실행 로그 끝부분 보기 |
+| `bash ~/carrot.sh download` | 설치 파일만 받기 (아래 방법 B용) |
+
+---
+
+## 안 될 때
+
+화면에 이런 상자가 나오면 **어느 단계에서 멈췄는지**와 **해결 방법**이 적혀 있습니다.
+
+```
+##########################################
+ ✘ [3단계]에서 멈췄습니다
+   이유: ...
+   해결: ...
+   로그 파일: /root/carrot/logs/carrot-20261219-120000.log
+##########################################
+```
+
+- 로그는 모두 `~/carrot/logs/` 에 남습니다. `bash ~/carrot.sh log` 로 끝부분을 볼 수 있습니다.
+- 질문할 때는 **몇 단계에서 멈췄는지 + 로그 끝부분**을 같이 보내 주세요.
+
+| 멈춘 단계 | 흔한 원인 | 해볼 것 |
+| --- | --- | --- |
+| 1단계 | python3 없음 | `apt-get update && apt-get install -y python3` |
+| 2단계 | Proton 미설치 | Steam → 라이브러리 → 도구 → **Proton Experimental (ARM64)** 설치 |
+| 3단계 | Proton을 Steam 밖에서 못 띄움 | 아래 **방법 B** |
+| 4~5단계 | 인터넷 / GitHub 요청 한도 | 잠시 후 다시 실행 (다운로드는 이어받기됨) |
+| 6단계 | 조용한 설치 실패 | `bash ~/carrot.sh debug` 후 그래도 안 되면 **방법 B** |
+| 7단계 | 앱이 바로 꺼짐 | `bash ~/carrot.sh debug` → `~/carrot/logs/steam-0.log` 확인 |
+| 창은 떴는데 화면이 하얗거나 깨짐 | 그래픽 문제 | 앱을 닫고 다시 실행. 그래도 같으면 로그 공유 |
+
+### 방법 B: Steam의 "비 Steam 게임"으로 실행 (3단계·6단계가 계속 실패할 때)
+
+Steam이 직접 Proton을 띄우게 하는 방법입니다.
+
+1. 터미널에서 설치 파일만 받습니다: `bash ~/carrot.sh download`
+   → `~/carrot/CarrotSetup.exe` 가 생깁니다. (`~` 는 `/root` 입니다)
+2. DroidDeck에서 **Steam** 실행 → 왼쪽 아래 **게임 추가 → 비 Steam 게임 추가 → 찾아보기**
+   → `/root/carrot/CarrotSetup.exe` 선택 → **선택한 프로그램 추가**
+3. 라이브러리에서 추가된 항목 → **속성 → 호환성** → "특정 Steam Play 호환성 도구 강제 사용" 체크
+   → **Proton Experimental (ARM64)** 선택
+4. **플레이**를 누르면 설치 화면이 뜹니다.
+   - 설치 폴더를 `C:\CarrotMangaTranslator` 로 바꾸면 이후가 편합니다.
+   - 데이터 폴더 선택 화면은 기본값 그대로 **다음**.
+   - 마지막 "실행" 체크는 해제하고 **마침**.
+5. 다시 **속성 → 바로가기**에서
+   - **대상**: `"C:\CarrotMangaTranslator\CarrotMangaTranslator.exe"`
+     (설치 폴더를 안 바꿨다면 `"C:\users\steamuser\AppData\Local\Programs\carrot-manga-translator\CarrotMangaTranslator.exe"`)
+   - **실행 옵션**: `--no-sandbox --disable-gpu --disable-gpu-compositing --carrot-renderer-recovery`
+   - 이름도 `당근망가번역기` 로 바꿔 두세요.
+
+   > 대상 칸에 `C:\…` 경로가 안 먹으면, 실제 리눅스 경로를 넣으세요:
+   > `~/.steam/steam/steamapps/compatdata/<숫자>/pfx/drive_c/CarrotMangaTranslator/CarrotMangaTranslator.exe`
+   > (`<숫자>` 폴더는 `ls -t ~/.steam/steam/steamapps/compatdata | head -3` 으로 가장 최근 것을 찾으세요)
+6. **플레이**를 누르면 앱이 뜹니다. 방법 B에서는 Claude 로그인 주소가 터미널에 표시되지 않으므로
+   브라우저가 안 열리면 로그인 대신 앱의 **API** 엔진(Claude Console API 키)을 쓰는 것을 고려하세요.
+
+### 전부 지우고 처음부터
+
+```
+rm -rf ~/carrot ~/carrot.sh
+```
+
+(번역 작업 데이터도 `~/carrot/compat/pfx/drive_c/CarrotMangaTranslator/data` 안에 있으니 필요하면 먼저 옮겨 두세요.)
+
+---
+
+## 스크립트가 하는 일 (기술 메모)
+
+1. **환경 점검**: `aarch64`, `curl`, `python3`(Proton 실행기는 파이썬 스크립트라서 필요, 없으면 apt로 설치), 남은 공간, 화면(`DISPLAY`/`WAYLAND_DISPLAY`)
+2. **Proton 찾기**: `~/.steam/steam/steamapps/common/Proton Experimental (ARM64)/proton` 우선.
+   Proton 안의 FEX(x86 → ARM 번역기) DLL(`libwow64fex.dll`, `libarm64ecfex.dll`)이 있으면 `HODLL`/`HODLL64`로 명시.
+   설치 파일(NSIS)은 32비트 x86, 앱(Electron)은 64비트 x64라서 둘 다 FEX를 거칩니다.
+3. **Steam 밖에서 Proton 실행**: `STEAM_COMPAT_CLIENT_INSTALL_PATH`(Steam 폴더), `STEAM_COMPAT_DATA_PATH=~/carrot/compat`
+   를 설정하고 `python3 proton run …` 으로 `cmd.exe /c echo` 를 먼저 시험합니다.
+   실패하면 `SteamLinuxRuntime*/_v2-entry-point --verb=waitforexitandrun` 경유로 한 번 더 시도하고,
+   그래도 안 되면 방법 B를 안내합니다.
+4. **설치 파일 고르기**: 당근망가번역기의 electron-builder 설정(`artifactName`)에 따라 Windows 설치 파일 이름은
+   `CarrotMangaTranslator-Setup-v<버전>.exe` 입니다. Releases API의 `browser_download_url` 중
+   정확히 이 패턴으로 **끝나는** 것만 고릅니다(`.exe.blockmap`, `latest.yml`, macOS DMG/ZIP, 폰트 모델 릴리스 제외).
+   API가 막히면 `/releases/latest` 리다이렉트로 태그를 알아내 주소를 만듭니다.
+   받은 뒤 `MZ` 헤더와, 가능하면 릴리스의 `latest.yml` sha512로 검증합니다.
+5. **조용한 설치**: `CarrotSetup.exe /S /D=C:\CarrotMangaTranslator`
+   - 설치 스크립트(`build/installer.nsh`)는 데이터 폴더 선택 화면을 **사용자 지정 페이지**로 추가하는데,
+     `/S` 에서는 페이지가 생략되고 기본값(`<설치 폴더>\data`, 기존 데이터가 있으면 그 위치)을 `data-root.txt`에 기록합니다.
+     오류 메시지 상자도 모두 `/SD IDOK` 라서 조용한 설치에서 멈추지 않습니다.
+   - `/D=` 는 반드시 마지막 인수, 따옴표 없이. 설치 경로 160자 제한이 있어 짧은 영문 경로를 씁니다.
+   - 기본 설치 위치(`%LOCALAPPDATA%\Programs\carrot-manga-translator`) 대신 고정 경로라서 실행 파일을 찾기 쉽습니다.
+     실행 파일 이름은 ASCII인 `CarrotMangaTranslator.exe` 입니다.
+6. **실행 옵션**: `--no-sandbox`(Wine엔 크롬 샌드박스 없음), `--disable-gpu --disable-gpu-compositing --disable-gpu-sandbox`
+   (소프트웨어 그리기), `--carrot-renderer-recovery`(앱 자체의 하드웨어 가속 끄기 스위치, `src/main/bootstrapGraphicsGpu.ts`).
+   20초 안에 꺼지면 실패로 판단해 알려 줍니다.
+7. **Claude 로그인**: 앱은 `claude.exe auth login` 을 출력 없이 실행하고, Claude CLI는 브라우저를 열어 로그인합니다.
+   Wine은 브라우저를 열 때 리눅스의 `xdg-open` 을 부르므로, 스크립트가 `~/carrot/bin/xdg-open` 대리 프로그램을 PATH 앞에 둬서
+   주소를 터미널과 `~/carrot/login-url.txt` 에 보여 주고, 가능하면 진짜 브라우저도 엽니다.
+   로그인 완료 신호는 `localhost` 로 돌아오는데, DroidDeck의 proot 리눅스는 안드로이드와 네트워크를 공유하므로
+   폰 브라우저에서 로그인해도 돌아올 수 있습니다.
+8. **로그**: 모든 출력은 `~/carrot/logs/carrot-<시간>.log` 에도 저장되고 `latest.log` 가 마지막 로그를 가리킵니다.
+   `debug` 모드는 `PROTON_LOG=1` 로 `~/carrot/logs/steam-0.log` 를 추가로 남깁니다.
+
+### 알려진 한계 (실기기 미검증)
+
+- 이 스크립트는 실제 갤럭시 S24 + DroidDeck에서 아직 끝까지 검증되지 않았습니다. 단계별 메시지로 어디서 막히는지 확인하세요.
+- x64 Electron + x64 Python OCR을 FEX로 번역해 돌리므로 **느립니다**. 첫 실행·모델 준비에 시간이 오래 걸립니다.
+- 앱이 첫 연결 때 받는 Claude 실행 파일(Windows x64)이 FEX 위에서 동작하지 않으면 Claude 로그인이 실패할 수 있습니다.
+  그때는 번역 엔진을 **API**(Anthropic Console API 키)로 쓰는 방법이 있습니다.
+- 메모리를 많이 씁니다. 다른 앱을 닫고 사용하세요.
+
+## 라이선스
+스크립트: MIT. 당근망가번역기 자체는 GPL-3.0이며 이 저장소에 포함되어 있지 않습니다(실행 시 공식 Releases에서 내려받음).

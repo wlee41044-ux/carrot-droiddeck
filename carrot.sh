@@ -1,0 +1,338 @@
+#!/usr/bin/env bash
+# =====================================================================
+#  carrot.sh - DroidDeck(안드로이드)에서 당근망가번역기(Windows판) 실행
+#
+#  사용법 (DroidDeck 터미널):
+#    bash carrot.sh            설치가 안 돼 있으면 설치하고, 실행
+#    bash carrot.sh doctor     설치/실행 없이 환경만 점검
+#    bash carrot.sh reinstall  최신 버전으로 다시 설치 (작업 데이터는 유지)
+#    bash carrot.sh debug      자세한 Proton 로그를 남기며 실행
+#    bash carrot.sh download   설치 파일만 받기 (~/carrot/CarrotSetup.exe, 방법 B용)
+#    bash carrot.sh url        Claude 로그인 주소 다시 보기
+#    bash carrot.sh log        마지막 로그 파일 끝부분 보기
+#
+#  모든 파일은 ~/carrot 아래에 만들어집니다.
+# =====================================================================
+
+set -u
+
+REPO="ucx0204/CarrotMangaTranslator"
+APP_DIR_WIN='C:\CarrotMangaTranslator'      # 설치 위치(짧은 영문 경로)
+APP_EXE_NAME="CarrotMangaTranslator.exe"
+
+BASE="$HOME/carrot"
+COMPAT="$BASE/compat"                         # Proton 데이터(안에 pfx 생성)
+PFX="$COMPAT/pfx"
+APP_DIR="$PFX/drive_c/CarrotMangaTranslator"
+APP_EXE="$APP_DIR/$APP_EXE_NAME"
+SETUP="$BASE/CarrotSetup.exe"
+LOGDIR="$BASE/logs"
+BIN="$BASE/bin"
+URLFILE="$BASE/login-url.txt"
+
+MODE="${1:-run}"
+STEP=0
+
+# ---------------------------------------------------------------- 출력
+mkdir -p "$BASE" "$LOGDIR" "$BIN"
+LOG="$LOGDIR/carrot-$(date +%Y%m%d-%H%M%S).log"
+
+say()  { printf '%s\n' "$*"; }
+step() { STEP=$((STEP+1)); say ""; say "=========================================="; say " [$STEP단계] $*"; say "=========================================="; }
+ok()   { say "   ✔ $*"; }
+warn() { say "   ⚠ $*"; }
+info() { say "   · $*"; }
+fail() {
+  say ""
+  say "##########################################"
+  say " ✘ [$STEP단계]에서 멈췄습니다"
+  say "   이유: $1"
+  [ -n "${2:-}" ] && say "   해결: $2"
+  say ""
+  say "   로그 파일: $LOG"
+  say "   (이 로그 파일 내용을 질문할 때 같이 보내 주세요."
+  say "    끝부분 보기: bash ~/carrot.sh log )"
+  say "##########################################"
+  exit 1
+}
+
+case "$MODE" in
+  url)
+    if [ -s "$URLFILE" ]; then say "Claude 로그인 주소:"; say ""; cat "$URLFILE"; say ""
+    else say "아직 저장된 로그인 주소가 없습니다. 앱에서 Claude 로그인을 먼저 눌러 주세요."; fi
+    exit 0 ;;
+  log)
+    if [ -e "$LOGDIR/latest.log" ]; then
+      say "== $(readlink "$LOGDIR/latest.log") (마지막 60줄) =="; tail -n 60 "$LOGDIR/latest.log"
+    else say "아직 로그가 없습니다."; fi
+    exit 0 ;;
+  run|doctor|reinstall|debug|download) ;;
+  *) say "알 수 없는 명령: $MODE  (run / doctor / reinstall / debug / download / url / log)"; exit 1 ;;
+esac
+
+# 이후 모든 출력은 화면 + 로그 파일에 동시에 기록
+ln -sf "$LOG" "$LOGDIR/latest.log"
+exec > >(tee -a "$LOG") 2>&1
+
+say "당근망가번역기 for DroidDeck  ($(date '+%Y-%m-%d %H:%M:%S'), 모드: $MODE)"
+say "로그 파일: $LOG"
+
+# =====================================================================
+step "기본 환경 확인"
+# =====================================================================
+ARCH=$(uname -m)
+info "CPU 종류: $ARCH"
+[ "$ARCH" = "aarch64" ] || warn "aarch64가 아닙니다. 이 스크립트는 ARM64 DroidDeck용입니다."
+
+command -v curl >/dev/null 2>&1 || fail "curl이 없습니다." "DroidDeck 터미널에서: apt-get install -y curl"
+ok "curl 있음"
+
+if ! command -v python3 >/dev/null 2>&1; then
+  warn "python3가 없습니다. Proton 실행에 필요해서 설치를 시도합니다."
+  if command -v apt-get >/dev/null 2>&1; then
+    apt-get update -y && apt-get install -y python3 || true
+  fi
+  command -v python3 >/dev/null 2>&1 || fail "python3를 설치하지 못했습니다." \
+    "터미널에서 직접: apt-get update && apt-get install -y python3  (그 뒤 다시 실행)"
+fi
+ok "python3: $(python3 --version 2>&1)"
+
+FREE_MB=$(df -Pm "$HOME" 2>/dev/null | awk 'NR==2{print $4}')
+if [ -n "$FREE_MB" ]; then
+  info "남은 저장 공간: 약 $((FREE_MB/1024)) GB"
+  [ "$FREE_MB" -lt 4096 ] 2>/dev/null && warn "4GB보다 적습니다. 설치 + OCR 모델 다운로드에 공간이 부족할 수 있습니다."
+fi
+
+# 화면(디스플레이) 확인
+if [ -n "${DISPLAY:-}" ]; then
+  ok "화면 연결(DISPLAY=$DISPLAY)"
+elif [ -n "${WAYLAND_DISPLAY:-}" ]; then
+  export PROTON_ENABLE_WAYLAND=1
+  ok "화면 연결(Wayland=$WAYLAND_DISPLAY) → Proton Wayland 모드 사용"
+else
+  export DISPLAY=:0
+  warn "화면 연결 정보가 없어 DISPLAY=:0 으로 시도합니다. (창이 안 뜨면 DroidDeck 데스크톱 안의 터미널에서 실행하세요)"
+fi
+
+# =====================================================================
+step "Proton (ARM64) 찾기"
+# =====================================================================
+STEAM_ROOT=""
+for d in "$HOME/.steam/steam" "$HOME/.local/share/Steam" "$HOME/.steam/root"; do
+  [ -d "$d/steamapps" ] && { STEAM_ROOT=$(cd "$d" && pwd -P); break; }
+done
+[ -n "$STEAM_ROOT" ] || fail "Steam 폴더(~/.steam/steam)를 찾지 못했습니다." \
+  "DroidDeck에서 Steam을 한 번 실행하고, 'Proton Experimental (ARM64)'를 설치한 뒤 다시 실행하세요."
+ok "Steam 폴더: $STEAM_ROOT"
+
+PROTON_DIR=""
+# 1순위: Proton Experimental (ARM64), 2순위: 이름에 ARM64가 들어간 다른 Proton
+for cand in \
+  "$STEAM_ROOT/steamapps/common/Proton Experimental (ARM64)" \
+  "$STEAM_ROOT"/steamapps/common/Proton*ARM64* \
+  "$STEAM_ROOT"/steamapps/common/Proton*arm64* \
+  "$STEAM_ROOT"/compatibilitytools.d/*ARM64* \
+  "$STEAM_ROOT"/compatibilitytools.d/*arm64*; do
+  [ -f "$cand/proton" ] && { PROTON_DIR="$cand"; break; }
+done
+[ -n "$PROTON_DIR" ] || fail "ARM64용 Proton을 찾지 못했습니다." \
+  "Steam 라이브러리 > 도구에서 'Proton Experimental (ARM64)'를 설치하세요."
+ok "Proton: $PROTON_DIR"
+info "버전: $(head -n1 "$PROTON_DIR/version" 2>/dev/null || echo '알 수 없음')"
+
+# x86/x64 번역기(FEX)가 Proton 안에 있는지 확인 → 있으면 명시적으로 지정
+FEX32=$(find "$PROTON_DIR" -iname 'libwow64fex.dll' 2>/dev/null | head -n1)
+FEX64=$(find "$PROTON_DIR" -iname 'libarm64ecfex.dll' 2>/dev/null | head -n1)
+if [ -n "$FEX32$FEX64" ]; then
+  ok "x86 에뮬레이터(FEX) 내장 확인"
+  [ -n "$FEX32" ] && export HODLL=libwow64fex.dll
+  [ -n "$FEX64" ] && export HODLL64=libarm64ecfex.dll
+else
+  warn "Proton 안에서 FEX 파일을 못 찾았습니다. Proton 자체 설정에 맡깁니다."
+fi
+
+# Steam Linux Runtime(대안 실행 경로) 찾기
+RUNTIME_ENTRY=""
+for r in "$STEAM_ROOT"/steamapps/common/SteamLinuxRuntime*; do
+  [ -x "$r/_v2-entry-point" ] && { RUNTIME_ENTRY="$r/_v2-entry-point"; break; }
+done
+[ -n "$RUNTIME_ENTRY" ] && info "대안 실행 경로(Steam Runtime) 있음: $(basename "$(dirname "$RUNTIME_ENTRY")")"
+
+export STEAM_COMPAT_CLIENT_INSTALL_PATH="$STEAM_ROOT"
+export STEAM_COMPAT_DATA_PATH="$COMPAT"
+export SteamAppId=0 SteamGameId=0
+export PROTON_LOG_DIR="$LOGDIR"
+export WINEDEBUG="${WINEDEBUG:-fixme-all}"
+mkdir -p "$COMPAT"
+
+if [ "$MODE" = "debug" ]; then
+  export PROTON_LOG=1
+  info "debug 모드: 자세한 로그를 $LOGDIR/steam-0.log 에 남깁니다."
+fi
+
+# Claude 로그인 등에서 '브라우저 열기'를 요청하면 주소를 화면/파일에 표시하는 도우미
+cat > "$BIN/xdg-open" <<'SHIM'
+#!/usr/bin/env bash
+url="$1"
+printf '%s\n' "$url" > "$HOME/carrot/login-url.txt"
+msg="
+************************************************************
+ 브라우저 열기 요청이 왔습니다. 아래 주소를 폰 브라우저(크롬 등)에
+ 붙여넣어 로그인하세요. (다시 보기: bash ~/carrot.sh url)
+
+ $url
+************************************************************"
+{ printf '%s\n' "$msg" > /dev/tty; } 2>/dev/null || printf '%s\n' "$msg" >&2
+# 리눅스 쪽 진짜 브라우저 / 안드로이드 브라우저가 열리면 사용
+self_dir=$(cd "$(dirname "$0")" && pwd)
+real=$(PATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vx "$self_dir" | paste -sd:) command -v xdg-open)
+[ -n "$real" ] && "$real" "$url" >/dev/null 2>&1 &
+command -v termux-open-url >/dev/null 2>&1 && termux-open-url "$url" >/dev/null 2>&1 &
+[ -x /system/bin/am ] && /system/bin/am start -a android.intent.action.VIEW -d "$url" >/dev/null 2>&1 &
+exit 0
+SHIM
+chmod +x "$BIN/xdg-open"
+export PATH="$BIN:$PATH"
+
+# Proton 실행 함수: 직접 실행 → 실패 시 Steam Runtime 경유로 재시도
+PROTON_VIA="direct"
+proton_run() {
+  if [ "$PROTON_VIA" = "runtime" ]; then
+    "$RUNTIME_ENTRY" --verb=waitforexitandrun -- python3 "$PROTON_DIR/proton" waitforexitandrun "$@"
+  else
+    python3 "$PROTON_DIR/proton" run "$@"
+  fi
+}
+
+if [ "$MODE" != "download" ]; then
+# =====================================================================
+step "Proton 동작 시험 (처음엔 가상 Windows를 만드느라 2~5분 걸립니다)"
+# =====================================================================
+test_proton() { proton_run 'C:\windows\system32\cmd.exe' /c "echo CARROT_PROTON_OK" 2>&1 | tee "$LOGDIR/proton-test.txt" | tail -n 5; grep -q CARROT_PROTON_OK "$LOGDIR/proton-test.txt"; }
+
+if test_proton; then
+  ok "Proton이 스팀 밖에서도 정상 동작합니다."
+elif [ -n "$RUNTIME_ENTRY" ]; then
+  warn "직접 실행이 실패해서 Steam Runtime 경유로 다시 시도합니다."
+  PROTON_VIA="runtime"
+  test_proton || fail "Proton을 스팀 밖에서 실행하지 못했습니다." \
+    "README의 '방법 B'를 따라 해 주세요. 설치 파일만 받기: bash ~/carrot.sh download"
+  ok "Steam Runtime 경유로 동작합니다."
+else
+  fail "Proton을 스팀 밖에서 실행하지 못했습니다." \
+    "README의 '방법 B'를 따라 해 주세요. 설치 파일만 받기: bash ~/carrot.sh download"
+fi
+[ -d "$PFX/drive_c" ] || fail "가상 Windows 폴더($PFX)가 만들어지지 않았습니다." "bash ~/carrot.sh debug 로 다시 실행해 로그를 확인하세요."
+ok "가상 Windows 준비 완료: $PFX"
+
+if [ "$MODE" = "doctor" ]; then
+  step "점검 결과"
+  if [ -f "$APP_EXE" ]; then ok "앱 설치됨: $APP_EXE"; else info "앱은 아직 설치 전입니다."; fi
+  ok "점검 끝. 'bash ~/carrot.sh' 로 설치/실행할 수 있습니다."
+  exit 0
+fi
+fi  # download 모드가 아닐 때만 Proton 시험
+
+# =====================================================================
+if [ -f "$APP_EXE" ] && [ "$MODE" != "reinstall" ] && [ "$MODE" != "download" ]; then
+  step "설치 확인"
+  ok "이미 설치되어 있어 설치를 건너뜁니다. (최신으로 다시 설치: bash ~/carrot.sh reinstall)"
+else
+# =====================================================================
+  step "최신 설치 파일 주소 찾기 (GitHub Releases)"
+  # 에셋 이름 규칙: CarrotMangaTranslator-Setup-v<버전>.exe (electron-builder 설정 기준)
+  PATTERN='CarrotMangaTranslator-Setup-v[0-9][0-9A-Za-z.+-]*\.exe'
+  EXE_URL=""
+  # 1) Releases API: 최신 정식 릴리스 → 실패 시 전체 목록에서 가장 최근 것
+  for api in "https://api.github.com/repos/$REPO/releases/latest" "https://api.github.com/repos/$REPO/releases?per_page=20"; do
+    EXE_URL=$(curl -fsSL -H 'Accept: application/vnd.github+json' "$api" 2>/dev/null \
+      | grep -o "\"browser_download_url\": *\"[^\"]*/$PATTERN\"" | head -n1 | sed 's/.*"\(https[^"]*\)"$/\1/')
+    [ -n "$EXE_URL" ] && break
+  done
+  # 2) API가 막혔을 때(요청 한도 등): /releases/latest 리다이렉트로 버전 알아내기
+  if [ -z "$EXE_URL" ]; then
+    warn "GitHub API 응답이 없어 다른 방법으로 찾습니다."
+    TAG=$(curl -fsSIL -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" 2>/dev/null | sed -n 's#.*/tag/\(v[0-9][^/]*\)$#\1#p')
+    [ -n "$TAG" ] && EXE_URL="https://github.com/$REPO/releases/download/$TAG/CarrotMangaTranslator-Setup-$TAG.exe"
+  fi
+  [ -n "$EXE_URL" ] || fail "설치 파일 주소를 찾지 못했습니다." "인터넷 연결을 확인하고 잠시 후 다시 실행하세요."
+  ok "설치 파일: $(basename "$EXE_URL")"
+  TAG=$(printf '%s' "$EXE_URL" | sed -n 's#.*/download/\([^/]*\)/.*#\1#p')
+  info "버전: $TAG"
+
+# =====================================================================
+  step "설치 파일 내려받기 (수백 MB, 이어받기 지원)"
+# =====================================================================
+  # 다른 버전 파일이 남아 있으면 지우고 새로 받기
+  if [ -f "$SETUP" ] && [ "$(cat "$SETUP.url" 2>/dev/null)" != "$EXE_URL" ]; then rm -f "$SETUP"; fi
+  printf '%s' "$EXE_URL" > "$SETUP.url"
+  ok_dl=0
+  for i in 1 2 3 4; do
+    if curl -fL --retry 3 -C - -o "$SETUP" "$EXE_URL"; then ok_dl=1; break; fi
+    warn "다운로드가 끊겼습니다. 이어받기 재시도 ($i/4)…"; sleep $((i*3))
+  done
+  [ "$ok_dl" = 1 ] || fail "설치 파일을 내려받지 못했습니다." "와이파이 상태를 확인하고 다시 실행하면 이어서 받습니다."
+  [ "$(head -c2 "$SETUP")" = "MZ" ] || { rm -f "$SETUP"; fail "받은 파일이 Windows 실행 파일이 아닙니다(손상)." "다시 실행하세요."; }
+  ok "다운로드 완료: $(du -h "$SETUP" | cut -f1)"
+
+  # 무결성 확인 (릴리스의 latest.yml sha512와 비교, 도구가 있을 때만)
+  if command -v openssl >/dev/null 2>&1 && command -v base64 >/dev/null 2>&1 && [ -n "$TAG" ]; then
+    WANT=$(curl -fsSL "https://github.com/$REPO/releases/download/$TAG/latest.yml" 2>/dev/null | sed -n 's/^sha512: *//p' | head -n1)
+    if [ -n "$WANT" ]; then
+      HAVE=$(openssl dgst -sha512 -binary "$SETUP" | base64 | tr -d '\n')
+      if [ "$HAVE" = "$WANT" ]; then ok "파일 검증(sha512) 통과"
+      else rm -f "$SETUP"; fail "파일 검증(sha512)이 맞지 않습니다(손상된 다운로드)." "다시 실행하면 새로 받습니다."; fi
+    else info "검증 정보(latest.yml)가 없어 검증을 건너뜁니다."; fi
+  fi
+  if [ "$MODE" = "download" ]; then
+    step "다운로드 완료"
+    ok "설치 파일 위치: $SETUP"
+    info "README의 '방법 B'에서 이 파일을 Steam에 추가하세요."
+    exit 0
+  fi
+
+# =====================================================================
+  step "조용히 설치하기 (화면 없이 1~10분)"
+# =====================================================================
+  # NSIS 설치 프로그램: /S = 조용한 설치, /D= 설치 폴더(반드시 마지막, 따옴표 없이)
+  # 데이터 폴더 선택 화면은 /S에서 건너뛰고 기본값 <설치폴더>\data 를 사용합니다.
+  info "설치 위치: $APP_DIR_WIN  (데이터: $APP_DIR_WIN\\data)"
+  proton_run "$SETUP" /S "/D=$APP_DIR_WIN"
+  rc=$?
+  info "설치 프로그램 종료 코드: $rc"
+  # 설치기가 비동기로 끝나는 경우를 대비해 최대 3분 대기
+  for i in $(seq 1 36); do [ -f "$APP_EXE" ] && break; sleep 5; done
+  if [ ! -f "$APP_EXE" ]; then
+    FOUND=$(find "$PFX/drive_c" -iname "$APP_EXE_NAME" -not -path '*/windows/*' 2>/dev/null | head -n1)
+    [ -n "$FOUND" ] && { APP_EXE="$FOUND"; APP_DIR=$(dirname "$FOUND"); }
+  fi
+  [ -f "$APP_EXE" ] || fail "설치가 끝났는데 $APP_EXE_NAME 이 보이지 않습니다 (종료 코드 $rc)." \
+    "bash ~/carrot.sh debug 로 다시 시도하고, 그래도 안 되면 README의 '방법 B'를 사용하세요."
+  ok "설치 완료: $APP_EXE"
+  [ -f "$APP_DIR/data-root.txt" ] && info "데이터 폴더 설정: $(tr -d '\r\0' < "$APP_DIR/data-root.txt" | tr -cd '[:print:]')"
+fi
+
+# =====================================================================
+step "당근망가번역기 실행 (첫 실행은 1~3분 걸릴 수 있어요)"
+# =====================================================================
+# Electron(크롬 기반) 앱을 Wine/Proton에서 띄우기 위한 옵션
+#  --no-sandbox                Wine에는 크롬 샌드박스가 없음
+#  --disable-gpu ...           폰에는 Windows용 GPU 가속 없음 → 소프트웨어 그리기
+#  --carrot-renderer-recovery  앱 자체의 '하드웨어 가속 끄기' 복구 모드
+APP_ARGS=(--no-sandbox --disable-gpu --disable-gpu-compositing --disable-gpu-sandbox --carrot-renderer-recovery)
+info "실행 파일: $APP_EXE"
+info "옵션: ${APP_ARGS[*]}"
+say ""
+say "   ▶ 앱 창이 뜰 때까지 기다려 주세요. 이 터미널은 닫지 마세요."
+say "   ▶ 앱을 닫으면 이 터미널도 원래대로 돌아옵니다."
+say "   ▶ Claude 로그인 시 주소가 이 터미널에 표시됩니다."
+say ""
+START=$(date +%s)
+proton_run "$APP_EXE" "${APP_ARGS[@]}"
+rc=$?
+DUR=$(( $(date +%s) - START ))
+if [ "$DUR" -lt 20 ]; then
+  fail "앱이 ${DUR}초 만에 종료됐습니다 (종료 코드 $rc). 창이 뜨기 전에 꺼진 것 같습니다." \
+    "bash ~/carrot.sh debug 로 다시 실행한 뒤, 로그 파일과 $LOGDIR/steam-0.log 를 확인/공유해 주세요."
+fi
+ok "앱이 종료되었습니다 (사용 시간 약 $((DUR/60))분, 종료 코드 $rc)."
