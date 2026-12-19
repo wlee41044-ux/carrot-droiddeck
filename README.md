@@ -131,7 +131,8 @@ DroidDeck은 **'게임 추가'로 넣은 exe를 데스크톱·Steam 없이 바�
 1. **준비** — 자동입니다. DroidDeck 데스크톱이 한 번 켜지면 도우미가 당근을 폰 저장소 `Download/CarrotMangaTranslator` 로 알아서 복사합니다 (작업 데이터는 원래 자리 그대로 씀).
    폴더가 안 생기면 앱의 **준비하기** 버튼, 또는 터미널에 `bash ~/carrot.sh deck`.
 2. DroidDeck → **게임 추가** → 내부 저장소 → `Download` → `CarrotMangaTranslator` → **CarrotMangaTranslator.exe**
-3. 추가된 게임을 길게 눌러 **편집 → 실행 옵션** 에, 앱의 **실행 옵션 복사** 로 복사한 내용을 붙여넣기
+3. (안 해도 됨) 실행 옵션: 폰 저장소의 `CarrotMangaTranslator.exe` 는 작은 **실행기**라서, 필요한 옵션을 알아서 넣고 진짜 당근(`CarrotMangaTranslator-app.exe`)을 켭니다.
+   DroidDeck은 세션을 하나만 돌려서 데스크톱 ↔ 게임 방식을 오가면 당근이 강제로 꺼지며 데이터 락이 남는데, 실행기와 carrot.sh 가 당근이 꺼져 있을 때 이 락을 정리해 **"데이터 락 오류 (owner-data-root-mismatch)"** 가 뜨지 않게 합니다.
 4. (선택) 앱이 DroidDeck 첫 화면만 열면: 게임 메뉴의 **실행 링크 복사** → 이 앱으로 돌아와 **링크 붙여넣기**
 
 그 뒤로는 앱을 켜면 DroidDeck이 당근을 바로 엽니다. 홈 버튼으로 나와 앱으로 돌아오면 됩니다. 앱에서 보낸 사진은 `Download/CarrotMangaTranslator/Inbox` 에 저장되고, 당근에서는 `Z:\root\Storage\Download\CarrotMangaTranslator\Inbox` 로 보입니다.

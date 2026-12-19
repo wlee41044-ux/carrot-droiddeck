@@ -219,7 +219,17 @@ kill_all_carrot() {
 # DroidDeck은 '게임 추가'로 고른 .exe를 자체 Proton으로 데스크톱 없이 실행하고, droiddeck://game/<번호> 링크로 바깥 앱에서도 켤 수 있음.
 # DroidDeck의 exe 선택 창은 폰 저장소만 보여 주므로, 앱 프로그램만 폰 저장소에 복사하고 데이터는 리눅스 안 그대로 Z: 경로로 가리킴.
 DECK_OPTIONS="--no-sandbox --disable-gpu --disable-gpu-compositing --disable-gpu-sandbox --carrot-renderer-recovery"
-deck_stamp() { stat -c '%s.%Y' "$APP_DIR/$APP_EXE_NAME" "$APP_DIR/resources/app.asar" 2>/dev/null | tr '\n' ' '; }
+DECK_LAUNCHER_VERSION=1   # deck/launcher.c 를 바꾸면 올림 (사본 다시 만듦)
+deck_stamp() { printf 'L%s ' "$DECK_LAUNCHER_VERSION"; stat -c '%s.%Y' "$APP_DIR/$APP_EXE_NAME" "$APP_DIR/resources/app.asar" 2>/dev/null | tr '\n' ' '; }
+# 실행기: 남은 데이터 락을 치우고 당근(CarrotMangaTranslator-app.exe)을 옵션과 함께 실행 (deck/launcher.c)
+get_deck_launcher() {
+  local f="$BIN/CarrotLauncher-$DECK_LAUNCHER_VERSION.exe"
+  [ -s "$f" ] && return 0
+  curl -fsSL -m 30 -o "$f.new" "https://raw.githubusercontent.com/$SELF_REPO/main/deck/CarrotLauncher.exe" 2>/dev/null \
+    && [ "$(head -c2 "$f.new")" = MZ ] && mv -f "$f.new" "$f"
+  rm -f "$f.new"
+  [ -s "$f" ]
+}
 deck_sync() {  # 반환: 0 성공, 1 실패(이유 출력)
   [ -f "$APP_EXE" ] || { say "당근이 아직 설치되지 않았습니다. 먼저 bash ~/carrot.sh 로 설치하세요."; return 1; }
   if [ ! -d "$HOME/Storage/Download" ] || ! touch "$HOME/Storage/Download/.carrot-write-test" 2>/dev/null; then
@@ -231,14 +241,21 @@ deck_sync() {  # 반환: 0 성공, 1 실패(이유 출력)
   fi
   rm -f "$HOME/Storage/Download/.carrot-write-test"
   mkdir -p "$DECK_DIR/Inbox" || return 1
+  get_deck_launcher || { say "실행기(CarrotLauncher.exe)를 받지 못했습니다. 인터넷 연결을 확인하세요."; return 1; }
   if [ "$(cat "$DECK_DIR/.carrot-sync" 2>/dev/null)" != "$(deck_stamp)" ]; then
     say "당근 프로그램을 폰 저장소로 복사합니다 (처음엔 몇 분 걸려요)…"
     local item
     for item in "$APP_DIR"/* "$APP_DIR"/.[!.]*; do
       [ -e "$item" ] || continue
       case "$(basename "$item")" in data|data-root.txt) continue ;; esac
+      if [ "$(basename "$item")" = "$APP_EXE_NAME" ]; then
+        # 진짜 당근은 -app.exe 로, DroidDeck에 등록하는 이름(CarrotMangaTranslator.exe)은 실행기로
+        cp -f "$item" "$DECK_DIR/CarrotMangaTranslator-app.exe" 2>/dev/null || { say "복사 실패: $item (저장 공간을 확인하세요)"; return 1; }
+        continue
+      fi
       cp -rf "$item" "$DECK_DIR/" 2>/dev/null || { say "복사 실패: $item (저장 공간을 확인하세요)"; return 1; }
     done
+    cp -f "$BIN/CarrotLauncher-$DECK_LAUNCHER_VERSION.exe" "$DECK_DIR/$APP_EXE_NAME" || { say "실행기 복사 실패"; return 1; }
     deck_stamp > "$DECK_DIR/.carrot-sync"
   fi
   # 데이터는 리눅스 안의 원래 폴더를 그대로 사용 (작품·모델·설정 공유)
@@ -330,7 +347,9 @@ auto_deck() {
 
 # 자동 실행으로 켜진 경우: 설정에서 꺼져 있으면 바로 종료
 if [ "$MODE" = autorun ] || [ "$MODE" = helper ]; then
-  self_update >/dev/null 2>&1
+  if [ -z "${CARROT_UPDATED:-}" ] && self_update >/dev/null 2>&1; then
+    CARROT_UPDATED=1 exec bash "$SELF_PATH" "$MODE"   # 새 버전으로 바로 다시 실행
+  fi
   apply_autostart >/dev/null 2>&1
   command -v python3 >/dev/null 2>&1 && command -v curl >/dev/null 2>&1 && start_inbox >>"$LOGDIR/inbox.log" 2>&1
   auto_deck
@@ -407,8 +426,7 @@ case "$MODE" in
       say ""
       say "이제 DroidDeck에서 (한 번만):"
       say "  1) 게임 화면 → '게임 추가' → 내부 저장소 → Download → CarrotMangaTranslator → CarrotMangaTranslator.exe"
-      say "  2) 추가된 당근을 길게 눌러 편집 → '실행 옵션'에 아래 줄을 붙여넣기"
-      say "     $DECK_OPTIONS"
+      say "  (실행 옵션은 실행기가 알아서 넣으므로 비워 둬도 됩니다)"
       say "  그다음부터는 당근만화번역기 앱만 켜면 DroidDeck이 당근을 바로 엽니다."
       say ""
       say "원고 폴더(당근에서 보이는 위치): $INBOX_WIN"
@@ -613,6 +631,12 @@ elif list_wine_procs | grep -q 'CarrotMangaTranslator\.exe' && [ "$MODE" = "run"
   apply_autostart >/dev/null 2>&1
   start_inbox   # 폰 앱 도우미가 꺼져 있거나 예전 버전이면 새로 켬
   exit 0
+fi
+# 당근이 안 켜져 있는데 데이터 락이 남아 있으면 치움.
+# (DroidDeck은 세션을 하나만 돌려서, 게임 방식으로 켰던 당근이 강제로 꺼지면 다른 경로 표기의 락이 남고
+#  당근이 "데이터 락 오류 (owner-data-root-mismatch)"로 멈춤)
+if [ "$MODE" != download ] && ! list_wine_procs | grep -qi 'CarrotMangaTranslator'; then
+  [ -d "$APP_DIR/data/.mgt-instance-lock" ] && rm -rf "$APP_DIR/data/.mgt-instance-lock" && info "남아 있던 당근 데이터 락을 정리했습니다."
 fi
 # =====================================================================
 step "Proton 동작 시험 (처음엔 가상 Windows를 만드느라 2~5분 걸립니다)"

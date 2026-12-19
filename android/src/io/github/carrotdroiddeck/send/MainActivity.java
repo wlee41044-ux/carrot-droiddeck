@@ -1322,8 +1322,8 @@ public class MainActivity extends Activity {
         open.setOnClickListener(v -> openDroidDeck());
         addFull(k2, open, 46, 10);
 
-        LinearLayout k3 = card(c, "3. 실행 옵션 넣기");
-        k3.addView(text("추가된 당근을 길게 눌러 편집 → '실행 옵션'에 붙여넣기:\n" + DECK_OPTIONS, 14, DIM, false));
+        LinearLayout k3 = card(c, "3. 실행 옵션 (이제 안 넣어도 돼요)");
+        k3.addView(text("새 실행기가 필요한 옵션을 알아서 넣고, '데이터 락 오류'가 나지 않게 남은 락도 정리해요. 이미 넣었다면 그대로 둬도 괜찮아요.\n" + DECK_OPTIONS, 14, DIM, false));
         Button copy = button("실행 옵션 복사", CARD, TEXT, 46);
         copy.setOnClickListener(v -> {
             android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
