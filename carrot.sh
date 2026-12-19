@@ -11,6 +11,7 @@
 #    bash carrot.sh login      Claude 로그인 주소를 직접 받아 보여 주기 (앱 로그인 창이 안 뜰 때)
 #    bash carrot.sh shortcut   바탕화면/앱 메뉴에 '당근망가번역기' 아이콘 만들기
 #    bash carrot.sh inbox      '당근 보내기' 앱의 사진 받기만 켜기 (당근 실행 없이)
+#    bash carrot.sh stop       남아 있거나 멈춘(일시정지) 당근·Wine 프로그램을 모두 끄기
 #    bash carrot.sh url        Claude 로그인 주소 다시 보기
 #    bash carrot.sh log        마지막 로그 파일 끝부분 보기
 #
@@ -145,6 +146,27 @@ start_inbox() {
 }
 stop_inbox() { [ -n "$INBOX_PID" ] && kill "$INBOX_PID" 2>/dev/null; INBOX_PID=""; }
 
+
+# ---------------------------------------------------------------- 남은 프로그램 정리
+# Ctrl+Z 등으로 일시정지된 이전 실행이 있으면 Wine(wineserver)이 얼어서 새 실행이 끝없이 기다립니다.
+WINE_PAT='wineserver|wine64|wine-preloader|/wine |/wine$|\.exe|/proton |inbox_server\.py|steam\.exe|winedevice|services\.exe|explorer\.exe'
+list_wine_procs() {  # "pid stat args"
+  ps -eo pid=,stat=,args= 2>/dev/null | awk -v me="$$" -v pat="$WINE_PAT" '{n=split($3,a,"/"); c=a[n]} c ~ /^(grep|awk|ps|sed|sort|cut|tee|timeout|bash|sh)$/ {next} $1!=me && $0 ~ pat'
+}
+list_stopped_carrot() {
+  ps -eo pid=,stat=,args= 2>/dev/null | awk -v me="$$" '$1!=me && $2 ~ /^T/ && $0 ~ /carrot\.sh/'
+}
+kill_all_carrot() {
+  local pids
+  pids=$( { list_stopped_carrot; list_wine_procs; } | awk '{print $1}' | sort -u)
+  [ -z "$pids" ] && return 1
+  kill -CONT $pids 2>/dev/null
+  kill -TERM $pids 2>/dev/null; sleep 2
+  kill -KILL $pids 2>/dev/null
+  rm -f /tmp/.wine-*/server-*/lock 2>/dev/null
+  return 0
+}
+
 case "$MODE" in
   url)
     if [ -s "$URLFILE" ]; then say "Claude 로그인 주소:"; say ""; cat "$URLFILE"; say ""
@@ -172,8 +194,14 @@ case "$MODE" in
     say "사진 받은편지함을 켭니다. 이 창을 닫으면 꺼집니다. (끄기: Ctrl+C)"
     say "받은 사진 위치: C:\CarrotInbox\<화 이름>   (리눅스: $INBOX_DIR)"
     exec env CARROT_INBOX_WIN='C:\CarrotInbox' python3 -I "$BIN/inbox_server.py" "$INBOX_DIR" "$INBOX_PORT" ;;
+  stop)
+    say "남은 당근·Wine 프로그램:"
+    { list_stopped_carrot; list_wine_procs; } | sort -u | cut -c1-150 | sed 's/^/  /'
+    if kill_all_carrot; then say "모두 껐습니다. 이제 'bash ~/carrot.sh' 로 다시 실행하세요."
+    else say "  (없음) 정리할 것이 없습니다."; fi
+    exit 0 ;;
   run|doctor|reinstall|debug|download|login) ;;
-  *) say "알 수 없는 명령: $MODE  (run / doctor / reinstall / debug / download / login / shortcut / inbox / url / log)"; exit 1 ;;
+  *) say "알 수 없는 명령: $MODE  (run / doctor / reinstall / debug / download / login / shortcut / inbox / stop / url / log)"; exit 1 ;;
 esac
 
 # 이후 모든 출력은 화면 + 로그 파일에 동시에 기록
@@ -357,6 +385,15 @@ if [ "$MODE" = "login" ]; then
 fi
 
 if [ "$MODE" != "download" ]; then
+# 이전 실행 상태 확인: 일시정지된 것이 있으면 정리, 당근이 이미 켜져 있으면 중복 실행 안 함
+if [ -n "$(list_stopped_carrot)" ] || list_wine_procs | awk '$2 ~ /^T/' | grep -q .; then
+  warn "일시정지(Stopped)된 이전 실행이 남아 있어 모두 정리합니다. (터미널에서 Ctrl+Z는 누르지 마세요)"
+  kill_all_carrot && ok "정리 완료"
+elif list_wine_procs | grep -q 'CarrotMangaTranslator\.exe' && [ "$MODE" = "run" ]; then
+  warn "당근망가번역기가 이미 실행 중입니다. 화면 아래 작업 표시줄에서 당근 창을 찾아 보세요."
+  info "안 보이거나 응답이 없으면: bash ~/carrot.sh stop  → 그 다음 bash ~/carrot.sh"
+  exit 0
+fi
 # =====================================================================
 step "Proton 동작 시험 (처음엔 가상 Windows를 만드느라 2~5분 걸립니다)"
 # =====================================================================
@@ -364,8 +401,10 @@ step "Proton 동작 시험 (처음엔 가상 Windows를 만드느라 2~5분 걸�
 # 터미널로 안 넘어올 수 있습니다. 그래서 '파일을 만들게 해서' 동작 여부를 확인합니다.
 MARK="$PFX/drive_c/carrot_proton_test.txt"
 rm -f "$MARK"
-proton_run 'C:\windows\system32\cmd.exe' /c 'echo CARROT_PROTON_OK>C:\carrot_proton_test.txt' > "$LOGDIR/proton-test.txt" 2>&1
+# 최대 10분 (멈춰 있으면 끊고 안내)
+timeout 600 python3 "$PROTON_DIR/proton" run 'C:\windows\system32\cmd.exe' /c 'echo CARROT_PROTON_OK>C:\carrot_proton_test.txt' > "$LOGDIR/proton-test.txt" 2>&1
 rc=$?
+[ "$rc" = 124 ] && fail "Proton 시험이 10분 동안 끝나지 않았습니다." "bash ~/carrot.sh stop 으로 남은 프로그램을 정리한 뒤 다시 실행하세요."
 tail -n 8 "$LOGDIR/proton-test.txt"
 info "Proton 종료 코드: $rc"
 for i in $(seq 1 12); do [ -f "$MARK" ] && break; sleep 5; done   # 최대 1분 대기

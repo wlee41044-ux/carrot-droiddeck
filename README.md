@@ -142,6 +142,7 @@ DroidDeck은 폰의 `/sdcard/Download` 같은 폴더를 읽지 못하는 경우�
 | `bash ~/carrot.sh login` | 앱에서 로그인 창이 안 뜰 때: 터미널에서 Claude 로그인 주소 받기 |
 | `bash ~/carrot.sh shortcut` | 바탕화면·앱 메뉴에 '당근망가번역기' 아이콘 만들기 |
 | `bash ~/carrot.sh inbox` | '당근 보내기' 앱의 사진 받기만 켜기 (당근 실행 없이) |
+| `bash ~/carrot.sh stop` | 남아 있거나 멈춘 당근·Wine 프로그램 모두 끄기 (실행이 안 넘어갈 때) |
 | `bash ~/carrot.sh url` | Claude 로그인 주소 다시 보기 |
 | `bash ~/carrot.sh log` | 마지막 실행 로그 끝부분 보기 |
 | `bash ~/carrot.sh download` | 설치 파일만 받기 (아래 방법 B용) |
@@ -164,10 +165,15 @@ DroidDeck은 폰의 `/sdcard/Download` 같은 폴더를 읽지 못하는 경우�
 - 로그는 모두 `~/carrot/logs/` 에 남습니다. `bash ~/carrot.sh log` 로 끝부분을 볼 수 있습니다.
 - 질문할 때는 **몇 단계에서 멈췄는지 + 로그 끝부분**을 같이 보내 주세요.
 
+> ⚠️ 당근을 쓰는 중에 그 터미널에서 **Ctrl+Z 를 누르지 마세요.** 끄지 않고 '일시정지'만 되어, 다음 실행이 3단계에서 계속 멈춥니다.
+> 다른 명령을 입력하고 싶으면 **새 터미널 창**을 여세요. 이미 그렇게 됐다면 `bash ~/carrot.sh stop` 후 다시 실행하세요.
+> (새 버전 스크립트는 일시정지된 이전 실행을 발견하면 자동으로 정리합니다.)
+
 | 멈춘 단계 | 흔한 원인 | 해볼 것 |
 | --- | --- | --- |
 | 1단계 | python3 없음 | `apt-get update && apt-get install -y python3` |
 | 2단계 | Proton 미설치 | Steam → 라이브러리 → 도구 → **Proton Experimental (ARM64)** 설치 |
+| 3단계에서 계속 멈춤 | 이전 실행이 일시정지된 채 남음 | `bash ~/carrot.sh stop` → `bash ~/carrot.sh` |
 | 3단계 | 가상 Windows를 못 만듦 | `bash ~/carrot.sh debug` 후 그래도 안 되면 아래 **방법 B** |
 | 4~5단계 | 인터넷 / GitHub 요청 한도 | 잠시 후 다시 실행 (다운로드는 이어받기됨) |
 | 6단계 | 7-Zip 설치 실패 / 압축 해제 실패 | `apt-get install -y p7zip-full` 후 다시 실행, 그래도 안 되면 **방법 B** |
